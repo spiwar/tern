@@ -84,6 +84,8 @@ struct RgbaFrame {
 /// Shared state synchronized between [`PortableVideoBackend`] and its worker
 /// thread.
 struct SharedState {
+	#[cfg(target_os = "android")]
+	stopping:      Option<Arc<std::sync::atomic::AtomicBool>>,
 	playing:       bool,
 	position_secs: f64,
 	duration_secs: Option<f64>,
@@ -163,6 +165,10 @@ impl PortableVideoBackend {
 
 impl Drop for PortableVideoBackend {
 	fn drop(&mut self) {
+		#[cfg(target_os = "android")]
+		if let Some(stopping) = &self.shared.lock().stopping {
+			stopping.store(true, std::sync::atomic::Ordering::Relaxed);
+		}
 		let _ = self.cmd_tx.send(Cmd::Stop);
 		let worker = self.worker.lock().take();
 		if let Some(handle) = worker {
@@ -256,24 +262,29 @@ impl PortableStream {
 		}
 	}
 
-	fn next_video_frame(&mut self, play_audio: bool, gain: f32) -> Result<Option<RgbaFrame>> {
+	fn next_video_frame(
+		&mut self,
+		after: Option<f64>,
+		play_audio: bool,
+		gain: f32,
+	) -> Result<Option<RgbaFrame>> {
 		match self {
 			Self::Avi(s) => s.next_video_frame(play_audio, gain),
-			Self::Symphonia(s) => s.next_video_frame(play_audio, gain),
+			Self::Symphonia(s) => s.decode(FrameRequest::Next { after, play_audio, gain }),
 		}
 	}
 
 	fn seek(&mut self, secs: f64) -> Result<Option<RgbaFrame>> {
 		match self {
 			Self::Avi(s) => s.seek(secs),
-			Self::Symphonia(s) => s.seek(secs),
+			Self::Symphonia(s) => s.decode(FrameRequest::Seek(secs)),
 		}
 	}
 
 	fn step_frame(&mut self, delta: i32, current_pts: f64) -> Result<Option<RgbaFrame>> {
 		match self {
 			Self::Avi(s) => s.step_frame(delta),
-			Self::Symphonia(s) => s.step_frame(delta, current_pts),
+			Self::Symphonia(s) => s.decode(FrameRequest::Step { delta, current_pts }),
 		}
 	}
 
@@ -378,7 +389,7 @@ fn run_worker(
 	cmd_rx: flume::Receiver<Cmd>,
 ) {
 	// Decode frame 0 immediately so the UI shows a poster frame while paused.
-	let first_frame = match stream.next_video_frame(false, 0.0) {
+	let first_frame = match stream.next_video_frame(None, false, 0.0) {
 		Ok(Some(frame)) => frame,
 		Ok(None) => {
 			let _ = init_tx.send(Err(AvError::Decode("video stream contains no frames".to_string())));
@@ -397,6 +408,11 @@ fn run_worker(
 	}
 	let first_pts = first_frame.pts_secs;
 	let shared = Arc::new(Mutex::new(SharedState {
+		#[cfg(target_os = "android")]
+		stopping: match &stream {
+			PortableStream::Symphonia(s) => s.avc().map(|avc| Arc::clone(&avc.stopping)),
+			PortableStream::Avi(_) => None,
+		},
 		playing: false,
 		position_secs: first_pts,
 		duration_secs: info.duration_secs,
@@ -429,6 +445,10 @@ fn run_worker(
 	let mut pending_cmd: Option<Cmd> = None;
 
 	loop {
+		#[cfg(target_os = "android")]
+		if !playing && let PortableStream::Symphonia(s) = &mut stream {
+			s.release_decoder();
+		}
 		let cmd = if let Some(c) = pending_cmd.take() {
 			Some(c)
 		} else if playing {
@@ -553,7 +573,7 @@ fn run_worker(
 
 		let play_audio = !muted && (rate - 1.0).abs() < 0.05;
 		let gain = if play_audio { volume } else { 0.0 };
-		match stream.next_video_frame(play_audio, gain) {
+		match stream.next_video_frame(Some(last_pts), play_audio, gain) {
 			Ok(Some(frame)) => {
 				let target_wall = ((frame.pts_secs - pts_origin) / f64::from(rate)).max(0.0);
 				let elapsed = wall_origin.elapsed().as_secs_f64();
@@ -627,10 +647,17 @@ fn publish_frame(shared: &Arc<Mutex<SharedState>>, frame: RgbaFrame, wake: Optio
 // audio
 // =================================================================================================
 
+#[derive(Clone, Copy)]
+enum FrameRequest {
+	Next { after: Option<f64>, play_audio: bool, gain: f32 },
+	Seek(f64),
+	Step { delta: i32, current_pts: f64 },
+}
+
 /// Active video codec decoder for Symphonia packets.
 enum SymphoniaVideoCodec {
 	#[cfg(target_os = "android")]
-	Avc(android::Decoder),
+	Avc(android::Avc),
 	Av1(Av1StreamDecoder),
 	Mjpeg,
 }
@@ -820,12 +847,15 @@ struct SymphoniaVideoStream {
 }
 
 impl SymphoniaVideoStream {
-	fn open(source: &MediaSource, headless: bool) -> Result<Self> {
+	fn open_format(source: &MediaSource) -> Result<Box<dyn FormatReader>> {
 		let (mss, hint) = open_media_source_stream(source)?;
-		let format = symphonia::default::get_probe()
+		symphonia::default::get_probe()
 			.probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
-			.map_err(|e| AvError::UnsupportedFormat(format!("symphonia probe failed: {e}")))?;
+			.map_err(|e| AvError::UnsupportedFormat(format!("symphonia probe failed: {e}")))
+	}
 
+	fn open(source: &MediaSource, headless: bool) -> Result<Self> {
+		let format = Self::open_format(source)?;
 		let video_track = format
 			.default_track(TrackType::Video)
 			.or_else(|| {
@@ -850,7 +880,7 @@ impl SymphoniaVideoStream {
 			CODEC_ID_MJPEG => (SymphoniaVideoCodec::Mjpeg, "MJPEG"),
 			#[cfg(target_os = "android")]
 			symphonia::core::codecs::video::well_known::CODEC_ID_H264 => {
-				(SymphoniaVideoCodec::Avc(android::Decoder::new(vparams)?), "H.264")
+				(SymphoniaVideoCodec::Avc(android::Avc::new(vparams, source)), "H.264")
 			},
 			other => {
 				return Err(AvError::UnsupportedFormat(format!(
@@ -924,14 +954,32 @@ impl SymphoniaVideoStream {
 		})
 	}
 
+	#[cfg(not(target_os = "android"))]
+	fn decode(&mut self, request: FrameRequest) -> Result<Option<RgbaFrame>> {
+		self.decode_once(request)
+	}
+
+	fn decode_once(&mut self, request: FrameRequest) -> Result<Option<RgbaFrame>> {
+		match request {
+			FrameRequest::Next { after: None, .. } => self.next_video_frame(false, 0.0),
+			FrameRequest::Next { play_audio, gain, .. } => self.next_video_frame(play_audio, gain),
+			FrameRequest::Seek(secs) => self.seek(secs),
+			FrameRequest::Step { delta, current_pts } => self.step_frame(delta, current_pts),
+		}
+	}
+
 	fn next_video_frame(&mut self, play_audio: bool, gain: f32) -> Result<Option<RgbaFrame>> {
 		loop {
+			#[cfg(target_os = "android")]
+			if let Some(avc) = self.avc() {
+				avc.check_running()?;
+			}
 			let packet = match self.format.next_packet() {
 				Ok(Some(pkt)) => pkt,
 				Ok(None) => {
 					#[cfg(target_os = "android")]
 					if let SymphoniaVideoCodec::Avc(avc) = &mut self.video_codec {
-						return avc.drain();
+						return avc.decoder()?.drain();
 					}
 					if let SymphoniaVideoCodec::Av1(av1) = &mut self.video_codec {
 						let pts = self.frame_index as f64 / f64::from(self.info.fps.max(1.0));
@@ -979,7 +1027,7 @@ impl SymphoniaVideoStream {
 			let decoded = match &mut self.video_codec {
 				SymphoniaVideoCodec::Av1(av1) => av1.decode_packet(&packet.data, pts_secs)?,
 				#[cfg(target_os = "android")]
-				SymphoniaVideoCodec::Avc(avc) => avc.decode_packet(&packet.data, pts_secs)?,
+				SymphoniaVideoCodec::Avc(avc) => avc.decode_packet(&packet, pts_secs)?,
 				SymphoniaVideoCodec::Mjpeg => Some(decode_jpeg_rgba(&packet.data, pts_secs)?),
 			};
 
@@ -991,6 +1039,10 @@ impl SymphoniaVideoStream {
 	}
 
 	fn seek(&mut self, secs: f64) -> Result<Option<RgbaFrame>> {
+		#[cfg(target_os = "android")]
+		if let Some(avc) = self.avc() {
+			return self.rewind_avc(avc.restart_at(secs), secs);
+		}
 		let target_time = Time::try_from_secs_f64(secs.max(0.0)).unwrap_or_default();
 		let _ = self.format.seek(SeekMode::Coarse, SeekTo::Time {
 			time:     target_time,
@@ -998,10 +1050,6 @@ impl SymphoniaVideoStream {
 		});
 		if let SymphoniaVideoCodec::Av1(av1) = &mut self.video_codec {
 			av1.reset()?;
-		}
-		#[cfg(target_os = "android")]
-		if let SymphoniaVideoCodec::Avc(avc) = &mut self.video_codec {
-			avc.reset()?;
 		}
 		if let Some(dec) = self.audio_decoder.as_mut() {
 			dec.reset();

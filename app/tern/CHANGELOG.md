@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- On Android, opening several videos at once could leave previews blank, interrupt playback or show a misleading unsupported format error
+
 ## 1.0.3
 
 ### Added

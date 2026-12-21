@@ -21,6 +21,11 @@ pub enum AvError {
 	#[error("media decode error: {0}")]
 	Decode(String),
 
+	#[cfg(any(target_os = "android", test))]
+	#[doc(hidden)]
+	#[error("Android AVC: CodecErrorReclaimed (1101)")]
+	CodecErrorReclaimed,
+
 	/// A platform media backend failed to initialize or play.
 	#[error("media backend error: {0}")]
 	Backend(String),

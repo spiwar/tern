@@ -19,14 +19,14 @@
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod ffmpeg_fallback;
 mod portable;
 #[cfg(target_os = "windows")]
 mod windows;
 
 use std::sync::Arc;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 use std::{
 	path::PathBuf,
 	sync::atomic::{AtomicU64, Ordering},
@@ -36,7 +36,9 @@ use stencil_color::{PremulRgba8, Rgba8};
 use stencil_image::Bitmap;
 use stencil_thread::Wake;
 
-use crate::{AvError, MediaSource, Result};
+#[cfg(not(target_os = "android"))]
+use crate::AvError;
+use crate::{MediaSource, Result};
 
 /// Static metadata describing a loaded video stream.
 #[derive(Clone, Debug, Default)]
@@ -198,6 +200,7 @@ impl VideoPlayer {
 	/// When `wake` is provided, the player calls [`Wake::wake`] whenever a new
 	/// frame or playback state change is ready.
 	pub fn open(source: MediaSource, headless: bool, wake: Option<Wake>) -> Result<Self> {
+		#[cfg(not(target_os = "android"))]
 		let mut errors: Vec<String> = Vec::new();
 
 		#[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -226,17 +229,22 @@ impl VideoPlayer {
 			}
 		}
 
-		match portable::PortableVideoBackend::open(&source, headless, wake.clone()) {
-			Ok(backend) => {
-				return Ok(Self { backend: Box::new(backend), _temp_file: None });
-			},
+		let portable = portable::PortableVideoBackend::open(&source, headless, wake.clone())
+			.map(|backend| Self { backend: Box::new(backend), _temp_file: None });
+		#[cfg(target_os = "android")]
+		{
+			portable
+		}
+		#[cfg(not(target_os = "android"))]
+		match portable {
+			Ok(player) => return Ok(player),
 			Err(err) => {
 				tracing::debug!(%err, "portable video backend declined video; falling back");
 				errors.push(format!("Portable: {err}"));
 			},
 		}
 
-		#[cfg(not(target_arch = "wasm32"))]
+		#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 		match ffmpeg_fallback::FfmpegVideoBackend::open(&source, headless, wake) {
 			Ok(backend) => {
 				return Ok(Self { backend: Box::new(backend), _temp_file: None });
@@ -247,6 +255,7 @@ impl VideoPlayer {
 			},
 		}
 
+		#[cfg(not(target_os = "android"))]
 		Err(AvError::UnsupportedFormat(if errors.is_empty() {
 			"no video backend available for this source".to_string()
 		} else {
@@ -342,16 +351,16 @@ impl VideoPlayer {
 
 /// Temporary file materialized on disk for path-only OS/external backends when
 /// opened from [`MediaSource::Bytes`]. Removed automatically on [`Drop`].
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) struct TempMediaFile {
 	path: PathBuf,
 }
 
 /// The web plays from memory and writes no temporary file.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) enum TempMediaFile {}
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 impl Drop for TempMediaFile {
 	fn drop(&mut self) {
 		if let Err(err) = std::fs::remove_file(&self.path)
@@ -365,7 +374,7 @@ impl Drop for TempMediaFile {
 /// Ensures `source` is accessible as a local filesystem path, materializing a
 /// temporary file in `std::env::temp_dir()` when `source` is
 /// [`MediaSource::Bytes`].
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn materialize_path(source: &MediaSource) -> Result<(PathBuf, Option<TempMediaFile>)> {
 	static COUNTER: AtomicU64 = AtomicU64::new(0);
 	match source {
