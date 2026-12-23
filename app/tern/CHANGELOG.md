@@ -17,7 +17,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- On Android, opening or restoring videos could crash Tern, leave previews blank or interrupt playback
+- On Android, some H.264 videos could fail to play, show blank previews or report an unsupported format error
 
 ## 1.0.3
 
