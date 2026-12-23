@@ -41,6 +41,7 @@ objc2-io-surface.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk.workspace = true
+ndk-sys.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 libloading.workspace = true

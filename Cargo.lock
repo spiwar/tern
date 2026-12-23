@@ -7694,6 +7694,7 @@ dependencies = [
  "flume",
  "libloading",
  "ndk",
+ "ndk-sys",
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",

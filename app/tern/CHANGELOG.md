@@ -17,7 +17,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- On Android, opening several videos at once could leave previews blank, interrupt playback or show a misleading unsupported format error
+- On Android, opening or restoring videos could crash Tern, leave previews blank or interrupt playback
 
 ## 1.0.3
 
