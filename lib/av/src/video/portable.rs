@@ -295,7 +295,7 @@ impl PortableStream {
 	) -> Result<Option<RgbaFrame>> {
 		match self {
 			Self::Avi(s) => s.next_video_frame(play_audio, gain),
-			Self::Symphonia(s) => s.decode(FrameRequest::Next { after, play_audio }),
+			Self::Symphonia(s) => s.decode(FrameRequest::Next { after, play_audio, gain }),
 		}
 	}
 
@@ -488,8 +488,6 @@ fn run_worker(
 			match cmd {
 				Cmd::Play => {
 					let was_ended = shared.lock().ended;
-					stream.set_audio_volume(if muted { 0.0 } else { volume });
-					stream.resume_audio();
 					if was_ended {
 						stream.flush_audio();
 						if let Ok(Some(frame)) = stream.seek(0.0, !muted && (rate - 1.0).abs() < 0.05) {
@@ -502,6 +500,8 @@ fn run_worker(
 					playing = true;
 					pts_origin = last.secs;
 					wall_origin = Instant::now();
+					stream.set_audio_volume(if muted { 0.0 } else { volume });
+					stream.resume_audio();
 					{
 						let mut s = shared.lock();
 						s.playing = true;
@@ -720,7 +720,7 @@ fn publish_frame(shared: &Arc<Mutex<SharedState>>, frame: RgbaFrame, wake: Optio
 
 #[derive(Clone, Copy)]
 enum FrameRequest {
-	Next { after: Option<FramePosition>, play_audio: bool },
+	Next { after: Option<FramePosition>, play_audio: bool, gain: f32 },
 	Seek { secs: f64, play_audio: bool },
 	Step { delta: i32, current_pts: FramePosition },
 }
@@ -1037,40 +1037,24 @@ impl SymphoniaVideoStream {
 
 	fn decode_once(&mut self, request: FrameRequest) -> Result<Option<RgbaFrame>> {
 		match request {
-			FrameRequest::Next { play_audio, .. } => self.next_video_frame(play_audio),
+			FrameRequest::Next { play_audio, gain, .. } => self.next_video_frame(play_audio, gain),
 			FrameRequest::Seek { secs, play_audio } => self.seek(secs, play_audio),
 			FrameRequest::Step { delta, current_pts } => self.step_frame(delta, current_pts),
 		}
 	}
 
-	fn read_packet(
-		format: &mut dyn FormatReader,
-	) -> std::result::Result<Option<symphonia::core::packet::Packet>, SymphoniaError> {
-		match format.next_packet() {
-			// A live Matroska segment has no declared end. The EBML reader
-			// reaches physical EOF looking for the next element header.
-			Err(SymphoniaError::IoError(err))
-				if err.kind() == std::io::ErrorKind::UnexpectedEof
-					&& format.format_info().format
-						== symphonia::core::formats::well_known::FORMAT_ID_MKV
-					&& format
-						.default_track(TrackType::Video)
-						.is_some_and(|t| t.duration.is_none()) =>
-			{
-				Ok(None)
-			},
-			result => result,
-		}
-	}
-
-	fn next_video_frame(&mut self, play_audio: bool) -> Result<Option<RgbaFrame>> {
+	fn next_video_frame(&mut self, play_audio: bool, gain: f32) -> Result<Option<RgbaFrame>> {
 		loop {
-			#[cfg(target_os = "android")]
-			if let Some(avc) = self.avc() {
-				avc.control.check()?;
-			}
 			let format = self.format.as_mut().ok_or(AvError::NoVideoTrack)?;
-			let packet = match Self::read_packet(format.as_mut()) {
+			let packet = match &self.video_codec {
+				#[cfg(target_os = "android")]
+				SymphoniaVideoCodec::Avc(avc) => {
+					avc.control.check()?;
+					avc::read_packet(format.as_mut())
+				},
+				_ => format.next_packet(),
+			};
+			let packet = match packet {
 				Ok(Some(pkt)) => pkt,
 				Ok(None) => {
 					#[cfg(target_os = "android")]
@@ -1121,6 +1105,11 @@ impl SymphoniaVideoStream {
 					#[cfg(target_os = "android")]
 					if let SymphoniaVideoCodec::Avc(avc) = &self.video_codec {
 						avc.control.check()?;
+					}
+					if (gain - 1.0).abs() > f32::EPSILON {
+						for sample in &mut self.audio_scratch[skip..] {
+							*sample *= gain;
+						}
 					}
 					let _ = sink.write_f32(&self.audio_scratch[skip..]);
 				}
@@ -1178,7 +1167,7 @@ impl SymphoniaVideoStream {
 		// stalls on huge GOPs).
 		let mut latest = None;
 		for _ in 0..120 {
-			match self.next_video_frame(false)? {
+			match self.next_video_frame(false, 0.0)? {
 				Some(frame) => {
 					let reached =
 						frame.position.secs + (0.5 / f64::from(self.info.fps.max(1.0))) >= secs;
@@ -1197,7 +1186,7 @@ impl SymphoniaVideoStream {
 		if delta > 0 {
 			let mut last = None;
 			for _ in 0..delta {
-				match self.next_video_frame(false)? {
+				match self.next_video_frame(false, 0.0)? {
 					Some(frame) => last = Some(frame),
 					None => break,
 				}

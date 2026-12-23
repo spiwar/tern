@@ -182,6 +182,26 @@ pub(super) fn audio_skip(target: f64, start: Option<f64>, rate: u32, frames: usi
 	(((target - start) * f64::from(rate)).round() as usize).min(frames)
 }
 
+pub(super) fn read_packet(
+	format: &mut dyn FormatReader,
+) -> std::result::Result<Option<symphonia::core::packet::Packet>, symphonia::core::errors::Error> {
+	match format.next_packet() {
+		// A live Matroska segment has no declared end. The EBML reader
+		// reaches physical EOF looking for the next element header.
+		Err(symphonia::core::errors::Error::IoError(err))
+			if err.kind() == std::io::ErrorKind::UnexpectedEof
+				&& format.format_info().format
+					== symphonia::core::formats::well_known::FORMAT_ID_MKV
+				&& format
+					.default_track(super::TrackType::Video)
+					.is_some_and(|t| t.duration.is_none()) =>
+		{
+			Ok(None)
+		},
+		result => result,
+	}
+}
+
 type Reader = Option<Box<dyn FormatReader>>;
 
 fn position(format: &mut Reader, track_id: u32, ts: Timestamp) -> Result<bool> {
@@ -237,8 +257,8 @@ pub(super) fn seek_idr(
 			let mut idr = None;
 			loop {
 				control.check()?;
-				let Some(packet) = super::SymphoniaVideoStream::read_packet(reader.as_mut())
-					.map_err(|e| AvError::Decode(e.to_string()))?
+				let Some(packet) =
+					read_packet(reader.as_mut()).map_err(|e| AvError::Decode(e.to_string()))?
 				else {
 					reprobe(format)?;
 					break;
@@ -551,10 +571,7 @@ mod tests {
 		let (id, tb) = (track.id, track.time_base);
 		let first = reader.next_packet().unwrap().unwrap();
 		let mut count = 1;
-		while SymphoniaVideoStream::read_packet(reader.as_mut())
-			.unwrap()
-			.is_some()
-		{
+		while read_packet(reader.as_mut()).unwrap().is_some() {
 			count += 1;
 		}
 		assert_eq!(count, 120);

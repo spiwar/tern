@@ -162,7 +162,10 @@ impl SymphoniaVideoStream {
 				}
 				return Ok(Some(first));
 			}
-			stream.decode_once(request)
+			match request {
+				FrameRequest::Next { play_audio, .. } => stream.next_video_frame(play_audio, 1.0),
+				_ => stream.decode_once(request),
+			}
 		};
 		let mut result = avc::retry_reclaimed(|retry| attempt(self, retry));
 		if let Err(reason) = &result
@@ -209,9 +212,12 @@ impl SymphoniaVideoStream {
 		}
 		if let Some(sink) = self.audio_sink.as_mut() {
 			sink.flush();
+			if play_audio {
+				sink.resume();
+			}
 		}
 		self.frame_index = 0;
-		avc::replay_until(request, || self.next_video_frame(play_audio))
+		avc::replay_until(request, || self.next_video_frame(play_audio, 1.0))
 	}
 }
 
