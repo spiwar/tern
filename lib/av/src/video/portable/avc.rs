@@ -43,6 +43,32 @@ pub(super) fn plane_span(
 	(end <= len as usize && (data as usize).checked_add(end).is_some()).then_some(start..end)
 }
 
+// MediaCodec may return the canonical component or an OMX alias. Qualcomm's
+// hardware AVC surfaces can be tiled/compressed even when YUV was requested.
+pub(super) fn private_reader(name: &str) -> bool {
+	let mut parts = name.split('.');
+	let (Some(api), Some(vendor)) = (parts.next(), parts.next()) else {
+		return false;
+	};
+	if !(api.eq_ignore_ascii_case("c2") || api.eq_ignore_ascii_case("omx"))
+		|| !(vendor.eq_ignore_ascii_case("qti") || vendor.eq_ignore_ascii_case("qcom"))
+	{
+		return false;
+	}
+	let mut avc = false;
+	let mut decoder = false;
+	for part in parts {
+		if part.eq_ignore_ascii_case("sw") || part.eq_ignore_ascii_case("software") {
+			return false;
+		}
+		avc |= part.eq_ignore_ascii_case("avc")
+			|| part.eq_ignore_ascii_case("h264")
+			|| part.eq_ignore_ascii_case("avcsmooth");
+		decoder |= part.eq_ignore_ascii_case("decoder");
+	}
+	avc && decoder
+}
+
 pub(super) fn retry_reclaimed<T>(mut attempt: impl FnMut(bool) -> Result<T>) -> Result<T> {
 	match attempt(false) {
 		Err(AvError::CodecErrorReclaimed) => attempt(true),
@@ -125,6 +151,14 @@ impl Control {
 		self.stopped.load(Ordering::Relaxed)
 			|| self.seeks.load(Ordering::Relaxed) != 0
 			|| (self.playback.load(Ordering::Relaxed) && self.pauses.load(Ordering::Relaxed) != 0)
+	}
+
+	pub fn fallback(&self, software: &mut bool, reason: &AvError) -> bool {
+		if *software || self.interrupted() || matches!(reason, AvError::CodecErrorReclaimed) {
+			return false;
+		}
+		*software = true;
+		true
 	}
 
 	pub fn check(&self) -> Result<()> {
@@ -579,6 +613,49 @@ mod tests {
 		let mut format = Some(reader);
 		seek_idr(&mut format, id, tb, 0.0, 4, &Control::default()).unwrap();
 		assert_eq!(format.unwrap().next_packet().unwrap().unwrap().data, first.data);
+	}
+
+	#[test]
+	fn qualcomm_hardware_and_omx_aliases_need_private_images() {
+		for name in [
+			"c2.qti.avc.decoder",
+			"c2.qcom.avc.decoder.low_latency",
+			"OMX.qcom.video.decoder.avc",
+			"omx.QTI.video.decoder.h264",
+		] {
+			assert!(private_reader(name), "{name}");
+		}
+		for name in [
+			"c2.android.avc.decoder",
+			"OMX.google.h264.decoder",
+			"OMX.qcom.video.decoder.avc.sw",
+			"c2.qti.sw.avc.decoder",
+			"c2.exynos.avc.decoder",
+			"c2.qti.hevc.decoder",
+			"OMX.qcom.video.encoder.avc",
+			"c2.qtip.avc.decoder",
+			"",
+		] {
+			assert!(!private_reader(name), "{name}");
+		}
+	}
+
+	#[test]
+	fn image_fallback_is_sticky_but_not_for_reclamation_or_interruption() {
+		let control = Control::default();
+		let mut software = false;
+		let failure = AvError::Decode("private image unavailable".into());
+		assert!(!control.fallback(&mut software, &AvError::CodecErrorReclaimed));
+		control.set_playback(true);
+		control.enqueue_pause();
+		assert!(!control.fallback(&mut software, &failure));
+		control.begin_pause();
+		control.enqueue_seek();
+		assert!(!control.fallback(&mut software, &failure));
+		assert!(control.begin_seek());
+		assert!(control.fallback(&mut software, &failure));
+		assert!(software);
+		assert!(!control.fallback(&mut software, &failure));
 	}
 
 	#[test]

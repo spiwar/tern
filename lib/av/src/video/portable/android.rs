@@ -1,6 +1,6 @@
 //! Hardware or system software AVC decoding on the portable video worker.
-//! A YUV image reader exposes the actual row and pixel strides, unlike raw
-//! codec output buffers whose chroma layout can be vendor-specific.
+//! Sample opaque Qualcomm surfaces on the GPU; use validated YUV planes
+//! elsewhere.
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
@@ -24,6 +24,8 @@ use super::{
 	admit_dimensions, avc, yuv420_8bit_to_rgba8,
 };
 
+mod egl;
+mod gpu;
 mod image;
 use image::Reader;
 
@@ -83,16 +85,52 @@ impl Avc {
 	}
 
 	pub fn decoder(&mut self) -> Result<&mut Decoder> {
-		Ok(match &mut self.decoder {
-			Some(decoder) => decoder,
-			slot => slot.insert(Decoder::new(
-				&self.params,
-				&self.config,
-				Arc::clone(&self.control),
-				self.software,
-				self.mp4,
-			)?),
-		})
+		if self.decoder.is_none() {
+			self.decoder = Some(self.open_decoder()?);
+		}
+		Ok(self.decoder.as_mut().unwrap())
+	}
+
+	fn open_decoder(&mut self) -> Result<Decoder> {
+		loop {
+			self.control.check()?;
+			let codec = if self.software {
+				MediaCodec::from_codec_name("c2.android.avc.decoder")
+					.or_else(|| MediaCodec::from_codec_name("OMX.google.h264.decoder"))
+			} else {
+				MediaCodec::from_decoder_type("video/avc")
+			}
+			.ok_or_else(|| error("no matching AVC decoder installed"))?;
+			let name = match codec.name().map_err(codec_error) {
+				Ok(name) => Some(name),
+				Err(AvError::CodecErrorReclaimed) => return Err(AvError::CodecErrorReclaimed),
+				Err(_) if self.software => None,
+				Err(reason) if self.control.fallback(&mut self.software, &reason) => {
+					tracing::warn!(%reason, "unknown Android AVC decoder, switching to software");
+					continue;
+				},
+				Err(err) => return Err(err),
+			};
+			let name = name.as_deref().unwrap_or("unknown");
+			let private = !self.software && avc::private_reader(name);
+			match Decoder::new(self, codec, private) {
+				Err(reason) if private && self.control.fallback(&mut self.software, &reason) => {
+					// No packet has been queued yet, so retry without rewinding.
+					tracing::warn!(
+						codec = %name, %reason, "Android AVC GPU setup failed, switching to software"
+					);
+				},
+				Ok(decoder) => {
+					let path = if private { "private-gpu" } else { "yuv-cpu" };
+					tracing::info!(
+						codec = %name, path, software = self.software,
+						width = ?self.params.width, height = ?self.params.height, "Android AVC decoder"
+					);
+					return Ok(decoder);
+				},
+				Err(err) => return Err(err),
+			}
+		}
 	}
 
 	pub fn decode_packet(&mut self, packet: &Packet, pts: f64) -> Result<Option<RgbaFrame>> {
@@ -170,11 +208,10 @@ impl SymphoniaVideoStream {
 		let mut result = avc::retry_reclaimed(|retry| attempt(self, retry));
 		if let Err(reason) = &result
 			&& let SymphoniaVideoCodec::Avc(avc) = &mut self.video_codec
-			&& !avc.software
-			&& avc.decoder.as_ref().is_some_and(|d| d.invalid_image)
+			&& avc.decoder.as_ref().is_some_and(|d| d.output_failed)
+			&& avc.control.fallback(&mut avc.software, reason)
 		{
 			tracing::warn!(%reason, "unreadable Android AVC frame, switching to software decoding");
-			avc.software = true;
 			result = attempt(self, true);
 		}
 		if poster || result.is_err() {
@@ -230,7 +267,7 @@ pub(super) struct Decoder {
 	// Release the codec before its output surface.
 	codec:         MediaCodec,
 	reader:        Reader,
-	invalid_image: bool,
+	output_failed: bool,
 	inputs:        flume::Receiver<usize>,
 	outputs:       flume::Receiver<Output>,
 	errors:        flume::Receiver<MediaError>,
@@ -245,13 +282,9 @@ pub(super) struct Decoder {
 }
 
 impl Decoder {
-	fn new(
-		params: &VideoCodecParameters,
-		config: &avc::Config,
-		control: Arc<avc::Control>,
-		software: bool,
-		mp4: bool,
-	) -> Result<Self> {
+	fn new(avc: &Avc, codec: MediaCodec, private: bool) -> Result<Self> {
+		let params = &avc.params;
+		let config = &avc.config;
 		let width = u32::from(params.width.unwrap_or_default());
 		let height = u32::from(params.height.unwrap_or_default());
 		admit_dimensions(width, height)?;
@@ -265,16 +298,10 @@ impl Decoder {
 		if !config.pps.is_empty() {
 			format.set_buffer("csd-1", &config.pps);
 		}
-		let reader = Reader::new(width, height)?;
+		let reader = Reader::new(width, height, private)?;
 		let window = reader.window()?;
-		let mut codec = if software {
-			MediaCodec::from_codec_name("c2.android.avc.decoder")
-				.or_else(|| MediaCodec::from_codec_name("OMX.google.h264.decoder"))
-		} else {
-			MediaCodec::from_decoder_type("video/avc")
-		}
-		.ok_or_else(|| error("no matching AVC decoder installed"))?;
-		tracing::info!(codec = ?codec.name(), width, height, software, "Android AVC decoder");
+		// Drop the codec before its surface even if configure or start fails.
+		let mut codec = codec;
 		let (input, inputs) = flume::unbounded();
 		let (output, outputs) = flume::unbounded();
 		let changed = output.clone();
@@ -303,18 +330,18 @@ impl Decoder {
 		Ok(Self {
 			codec,
 			reader,
-			invalid_image: false,
+			output_failed: false,
 			inputs,
 			outputs,
 			errors,
-			control,
+			control: Arc::clone(&avc.control),
 			length_size: config.length_size,
 			bt709: height >= 720,
 			full_range: false,
 			finishing: false,
 			ended: false,
 			frames: VecDeque::new(),
-			clock: avc::DisplayClock::new(mp4),
+			clock: avc::DisplayClock::new(avc.mp4),
 		})
 	}
 
@@ -361,32 +388,43 @@ impl Decoder {
 		// An output buffer may need releasing before another input is available.
 		let start = std::time::Instant::now();
 		loop {
-			if let Some(index) = self.wait(&self.inputs, Duration::from_millis(1))? {
-				let buffer = self.codec.input_buffer(index).ok_or_else(|| {
-					self
+			let input = self.wait(&self.inputs, Duration::from_millis(1));
+			if let Some(index) = self.check_output(input)? {
+				let Some(buffer) = self.codec.input_buffer(index) else {
+					let err = self
 						.errors
 						.recv_timeout(Duration::from_millis(50))
-						.map_or_else(|_| error("input buffer unavailable"), codec_error)
-				})?;
+						.map_or_else(|_| error("input buffer unavailable"), codec_error);
+					return self.check_output(Err(err));
+				};
 				let len = avc::write_sample(data, self.length_size, buffer)
 					.ok_or_else(|| error("invalid or oversized AVC sample"))?;
-				return self
+				let queued = self
 					.codec
-					.queue_input_buffer_by_index(index, 0, len, pts, flags)
-					.map_err(codec_error);
+					.queue_input_buffer_by_index(index, 0, len, pts, flags);
+				return self.check_output(queued.map_err(codec_error));
 			}
 			if start.elapsed() >= WAIT {
-				return Err(error("decoder stalled waiting for input space"));
+				return self.check_output(Err(error("decoder stalled waiting for input space")));
 			}
 			self.receive(Duration::ZERO)?;
 		}
 	}
 
+	// A PRIVATE surface can fail asynchronously, even while waiting for input.
+	fn check_output<T>(&mut self, result: Result<T>) -> Result<T> {
+		if result.is_err() && self.reader.is_private() {
+			self.output_failed = true;
+		}
+		result
+	}
+
 	fn receive(&mut self, timeout: Duration) -> Result<()> {
 		loop {
-			match self.wait(&self.outputs, timeout)? {
+			let output = self.wait(&self.outputs, timeout);
+			match self.check_output(output)? {
 				None if timeout.is_zero() => return Ok(()),
-				None => return Err(error("decoder stalled draining output")),
+				None => return self.check_output(Err(error("decoder stalled draining output"))),
 				Some(Output::Format(range, standard)) => {
 					self.full_range = range == Some(1);
 					if let Some(standard) = standard {
@@ -396,10 +434,8 @@ impl Decoder {
 				Some(Output::Buffer(index, info)) => {
 					self.ended = info.flags() & EOS != 0;
 					let render = info.size() > 0;
-					self
-						.codec
-						.release_output_buffer_by_index(index, render)
-						.map_err(codec_error)?;
+					let released = self.codec.release_output_buffer_by_index(index, render);
+					self.check_output(released.map_err(codec_error))?;
 					if render {
 						let position = self.clock.present(info.presentation_time_us() as f64 / 1e6);
 						let start = std::time::Instant::now();
@@ -412,12 +448,15 @@ impl Decoder {
 								Ok(None) if start.elapsed() < WAIT => {
 									self.control.check()?;
 									if let Ok(err) = self.errors.recv_timeout(Duration::from_millis(1)) {
-										return Err(codec_error(err));
+										return self.check_output(Err(codec_error(err)));
 									}
 								},
-								Ok(None) => return Err(error("decoder stalled waiting for image")),
+								Ok(None) => {
+									self.output_failed = true;
+									return Err(error("decoder stalled waiting for image"));
+								},
 								Err(err) => {
-									self.invalid_image = true;
+									self.output_failed = true;
 									return Err(err);
 								},
 							}

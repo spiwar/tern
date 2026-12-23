@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### iOS & Android
+
+- H.264 videos use hardware decoding on supported Qualcomm Android devices instead of falling back to software
+
 ### Fixed
 
 #### iOS & Android

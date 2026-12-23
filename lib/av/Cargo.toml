@@ -40,6 +40,9 @@ objc2-foundation.workspace = true
 objc2-io-surface.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
+glow.workspace = true
+khronos-egl.workspace = true
+libloading.workspace = true
 ndk.workspace = true
 ndk-sys.workspace = true
 

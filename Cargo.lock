@@ -7692,6 +7692,8 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "flume",
+ "glow",
+ "khronos-egl",
  "libloading",
  "ndk",
  "ndk-sys",
