@@ -43,15 +43,17 @@ pub(super) fn plane_span(
 	(end <= len as usize && (data as usize).checked_add(end).is_some()).then_some(start..end)
 }
 
-// MediaCodec may return the canonical component or an OMX alias. Qualcomm's
-// hardware AVC surfaces can be tiled/compressed even when YUV was requested.
+// MediaCodec may return the canonical component or an OMX alias. Qualcomm
+// and MediaTek can return opaque AVC surfaces even when YUV was requested.
 pub(super) fn private_reader(name: &str) -> bool {
 	let mut parts = name.split('.');
 	let (Some(api), Some(vendor)) = (parts.next(), parts.next()) else {
 		return false;
 	};
 	if !(api.eq_ignore_ascii_case("c2") || api.eq_ignore_ascii_case("omx"))
-		|| !(vendor.eq_ignore_ascii_case("qti") || vendor.eq_ignore_ascii_case("qcom"))
+		|| !["qti", "qcom", "mtk"]
+			.iter()
+			.any(|v| vendor.eq_ignore_ascii_case(v))
 	{
 		return false;
 	}
@@ -616,12 +618,14 @@ mod tests {
 	}
 
 	#[test]
-	fn qualcomm_hardware_and_omx_aliases_need_private_images() {
+	fn qualcomm_and_mediatek_hardware_and_omx_aliases_need_private_images() {
 		for name in [
 			"c2.qti.avc.decoder",
 			"c2.qcom.avc.decoder.low_latency",
 			"OMX.qcom.video.decoder.avc",
 			"omx.QTI.video.decoder.h264",
+			"c2.mtk.avc.decoder",
+			"OMX.MTK.VIDEO.DECODER.AVC",
 		] {
 			assert!(private_reader(name), "{name}");
 		}
@@ -630,6 +634,10 @@ mod tests {
 			"OMX.google.h264.decoder",
 			"OMX.qcom.video.decoder.avc.sw",
 			"c2.qti.sw.avc.decoder",
+			"c2.mtk.avc.decoder.software",
+			"OMX.MTK.VIDEO.ENCODER.AVC",
+			"c2.mtk.hevc.decoder",
+			"c2.mtkx.avc.decoder",
 			"c2.exynos.avc.decoder",
 			"c2.qti.hevc.decoder",
 			"OMX.qcom.video.encoder.avc",

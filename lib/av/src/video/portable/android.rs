@@ -1,6 +1,6 @@
 //! Hardware or system software AVC decoding on the portable video worker.
-//! Sample opaque Qualcomm surfaces on the GPU; use validated YUV planes
-//! elsewhere.
+//! Sample opaque Qualcomm and MediaTek surfaces on the GPU; use validated YUV
+//! planes elsewhere.
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
