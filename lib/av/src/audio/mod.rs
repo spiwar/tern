@@ -50,12 +50,68 @@ pub fn open_media_source_stream(
 		MediaSource::Path(path) => Box::new(File::open(path)?),
 		MediaSource::Bytes { data, .. } => Box::new(Cursor::new(Arc::clone(data))),
 	};
+	Ok(media_source_stream(source, boxed))
+}
+
+fn media_source_stream(
+	source: &MediaSource,
+	boxed: Box<dyn SymphoniaSource>,
+) -> (MediaSourceStream<'static>, Hint) {
 	let mut hint = Hint::new();
 	if let Some(ext) = source.extension() {
 		hint.with_extension(&ext);
 	}
 	let stream = MediaSourceStream::new(boxed, MediaSourceStreamOptions::default());
-	Ok((stream, hint))
+	(stream, hint)
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn video_file_stream(
+	source: &MediaSource,
+	file: File,
+) -> (MediaSourceStream<'static>, Hint) {
+	use std::{io, os::unix::fs::FileExt};
+
+	struct PositionedFile {
+		file: File,
+		pos:  u64,
+	}
+
+	impl io::Read for PositionedFile {
+		fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+			let n = self.file.read_at(buf, self.pos)?;
+			self.pos += n as u64;
+			Ok(n)
+		}
+	}
+
+	impl io::Seek for PositionedFile {
+		fn seek(&mut self, from: io::SeekFrom) -> io::Result<u64> {
+			self.pos = match from {
+				io::SeekFrom::Start(pos) => Some(pos),
+				io::SeekFrom::Current(delta) => self.pos.checked_add_signed(delta),
+				io::SeekFrom::End(delta) => self.file.metadata()?.len().checked_add_signed(delta),
+			}
+			.ok_or(io::ErrorKind::InvalidInput)?;
+			Ok(self.pos)
+		}
+	}
+
+	impl SymphoniaSource for PositionedFile {
+		fn is_seekable(&self) -> bool {
+			true
+		}
+
+		fn byte_len(&self) -> Option<u64> {
+			self.file.byte_len()
+		}
+	}
+
+	if file.is_seekable() {
+		media_source_stream(source, Box::new(PositionedFile { file, pos: 0 }))
+	} else {
+		media_source_stream(source, Box::new(file))
+	}
 }
 
 /// Returns the total byte length of `source` when cheaply known.

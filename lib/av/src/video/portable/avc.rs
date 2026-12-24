@@ -2,7 +2,6 @@
 //! including on each parameter set in the two codec initialization buffers.
 
 use std::{
-	collections::VecDeque,
 	io::Seek,
 	mem::MaybeUninit,
 	sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -50,34 +49,14 @@ pub(super) fn retry_reclaimed<T>(mut attempt: impl FnMut(bool) -> Result<T>) -> 
 	}
 }
 
-// Symphonia's MP4 demuxer supplies decode times, not composition offsets.
-// Assign those time slots in MediaCodec's display order, not input order.
+#[derive(Default)]
 pub(super) struct DisplayClock {
-	times: Option<VecDeque<f64>>,
-	last:  Option<FramePosition>,
+	last: Option<FramePosition>,
 }
 
 impl DisplayClock {
-	pub fn new(mp4: bool) -> Self {
-		Self { times: mp4.then(VecDeque::new), last: None }
-	}
-
-	pub fn submit(&mut self, time: f64) -> Result<()> {
-		if let Some(times) = &mut self.times {
-			if times.len() >= 256 {
-				return Err(AvError::Decode("AVC decoder stopped returning frames".into()));
-			}
-			times.push_back(time);
-		}
-		Ok(())
-	}
-
-	pub fn present(&mut self, codec_time: f64) -> FramePosition {
-		let secs = self
-			.times
-			.as_mut()
-			.and_then(VecDeque::pop_front)
-			.unwrap_or(codec_time);
+	pub fn present(&mut self, pts_us: i64) -> FramePosition {
+		let secs = pts_us as f64 / 1e6;
 		let occurrence = self
 			.last
 			.filter(|p| p.secs == secs)
@@ -105,7 +84,13 @@ impl Control {
 		self.pauses.fetch_sub(1, Ordering::Relaxed);
 	}
 
-	pub fn set_playback(&self, playback: bool) {
+	pub fn begin_request(&self, request: super::FrameRequest) {
+		use super::FrameRequest;
+
+		let playback = matches!(
+			request,
+			FrameRequest::Next { after: Some(_), .. } | FrameRequest::Seek { playing: true, .. }
+		);
 		self.playback.store(playback, Ordering::Relaxed);
 	}
 
@@ -122,9 +107,17 @@ impl Control {
 	}
 
 	pub fn interrupted(&self) -> bool {
+		self.interrupted_for(self.playback.load(Ordering::Relaxed))
+	}
+
+	pub fn playback_interrupted(&self) -> bool {
+		self.interrupted_for(true)
+	}
+
+	fn interrupted_for(&self, playback: bool) -> bool {
 		self.stopped.load(Ordering::Relaxed)
 			|| self.seeks.load(Ordering::Relaxed) != 0
-			|| (self.playback.load(Ordering::Relaxed) && self.pauses.load(Ordering::Relaxed) != 0)
+			|| (playback && self.pauses.load(Ordering::Relaxed) != 0)
 	}
 
 	pub fn check(&self) -> Result<()> {
@@ -154,8 +147,18 @@ impl Replay {
 	pub fn target(self) -> f64 {
 		match self {
 			Self::Seek(t) => t,
-			Self::Resume(p) => p.secs,
-			Self::Previous(p) => (p.secs - 0.000001).max(0.0),
+			Self::Resume(p) | Self::Previous(p) => p.secs,
+		}
+	}
+
+	pub fn seek_from(self) -> f64 {
+		(self.target() - 0.000001).max(0.0)
+	}
+
+	pub fn previous_preroll(self, first_us: impl FnOnce() -> Option<i64>) -> Option<f64> {
+		match self {
+			Self::Previous(p) if p.occurrence == 0 => Some((first_us()?.max(1) - 1) as f64 / 1e6),
+			_ => None,
 		}
 	}
 }
@@ -182,27 +185,47 @@ pub(super) fn audio_skip(target: f64, start: Option<f64>, rate: u32, frames: usi
 	(((target - start) * f64::from(rate)).round() as usize).min(frames)
 }
 
+mod mkv;
+
+type Reader = Option<Box<dyn FormatReader>>;
+
 pub(super) fn read_packet(
-	format: &mut dyn FormatReader,
+	format: &mut Reader,
+	control: &Control,
 ) -> std::result::Result<Option<symphonia::core::packet::Packet>, symphonia::core::errors::Error> {
-	match format.next_packet() {
-		// A live Matroska segment has no declared end. The EBML reader
-		// reaches physical EOF looking for the next element header.
-		Err(symphonia::core::errors::Error::IoError(err))
+	use symphonia::core::errors::Error;
+
+	let reader = format
+		.as_mut()
+		.ok_or(Error::DecodeError("missing demuxer"))?;
+	match reader.next_packet() {
+		Err(Error::IoError(err))
 			if err.kind() == std::io::ErrorKind::UnexpectedEof
-				&& format.format_info().format
+				&& reader.format_info().format
 					== symphonia::core::formats::well_known::FORMAT_ID_MKV
-				&& format
-					.default_track(super::TrackType::Video)
-					.is_some_and(|t| t.duration.is_none()) =>
+				&& reader.media_info().duration.is_none() =>
 		{
-			Ok(None)
+			let mut source = format
+				.take()
+				.ok_or(Error::DecodeError("missing demuxer"))?
+				.into_inner();
+			let complete = mkv::at_boundary(&mut source, control);
+			source.rewind()?;
+			*format = Some(symphonia::default::get_probe().probe(
+				&Hint::new(),
+				source,
+				FormatOptions::default(),
+				MetadataOptions::default(),
+			)?);
+			if complete? {
+				Ok(None)
+			} else {
+				Err(Error::IoError(err))
+			}
 		},
 		result => result,
 	}
 }
-
-type Reader = Option<Box<dyn FormatReader>>;
 
 fn position(format: &mut Reader, track_id: u32, ts: Timestamp) -> Result<bool> {
 	let reader = format.as_mut().ok_or(AvError::NoVideoTrack)?;
@@ -253,12 +276,11 @@ pub(super) fn seek_idr(
 		let start = Time::try_from_secs_f64((target - window).max(0.0)).unwrap_or_default();
 		let ts = tb.calc_timestamp(start).unwrap_or(Timestamp::ZERO);
 		if position(format, track, ts)? {
-			let reader = format.as_mut().ok_or(AvError::NoVideoTrack)?;
 			let mut idr = None;
 			loop {
 				control.check()?;
 				let Some(packet) =
-					read_packet(reader.as_mut()).map_err(|e| AvError::Decode(e.to_string()))?
+					read_packet(format, control).map_err(|e| AvError::Decode(e.to_string()))?
 				else {
 					reprobe(format)?;
 					break;
@@ -383,23 +405,29 @@ mod tests {
 	}
 
 	#[test]
-	fn mp4_resume_follows_display_order_across_reordered_samples() {
-		let mut clock = DisplayClock::new(true);
-		for time in [0.0, 1.0, 2.0, 3.0] {
-			clock.submit(time).unwrap();
-		}
+	fn missing_picture_does_not_shift_later_presentation_times() {
+		let mut clock = DisplayClock::default();
+		let input = [0, 40_000, 80_000];
+		assert_eq!(clock.present(input[0]).secs, 0.0);
+		assert_eq!(clock.present(input[2]).secs, 0.080);
+	}
+
+	#[test]
+	fn resume_follows_codec_presentation_times_across_reordered_samples() {
+		let mut clock = DisplayClock::default();
+		let input = [0, 120_000, 40_000, 80_000];
 		let mut output = [0, 2, 3, 1].into_iter();
-		let next = replay_until(Replay::Resume(2.0.into()), || {
+		let next = replay_until(Replay::Resume(0.080.into()), || {
 			Ok(output.next().map(|id| RgbaFrame {
 				width:    1,
 				height:   1,
 				pixels:   [id; 4].into(),
-				position: clock.present(f64::from(id)),
+				position: clock.present(input[usize::from(id)]),
 			}))
 		})
 		.unwrap()
 		.unwrap();
-		assert_eq!((next.position.secs, next.pixels[0]), (3.0, 1));
+		assert_eq!((next.position.secs, next.pixels[0]), (0.120, 1));
 	}
 
 	#[test]
@@ -429,60 +457,118 @@ mod tests {
 
 	#[test]
 	fn replay_steps_through_distinct_pictures_with_the_same_timestamp() {
-		let pick = |request| {
-			let mut clock = DisplayClock::new(false);
-			let mut frames = [0.0, 1.0, 1.0, 1.0, 2.0].into_iter().enumerate();
+		let pick = |request: Replay| {
+			let mut clock = DisplayClock::default();
+			let times = [0, 0, 1_000_000, 1_000_000, 1_000_000, 2_000_000];
+			let seek = |secs: f64| {
+				if secs <= 0.0 {
+					return 0;
+				}
+				let us = (secs * 1e6).round() as i64;
+				times.iter().rposition(|&pts| pts <= us).unwrap()
+			};
+			let mut start = seek(request.seek_from());
+			if let Some(earlier) = request.previous_preroll(|| Some(times[start])) {
+				start = seek(earlier);
+			}
+			let mut frames = times.into_iter().enumerate().skip(start);
 			replay_until(request, || {
-				Ok(frames.next().map(|(id, secs)| RgbaFrame {
+				Ok(frames.next().map(|(id, pts_us)| RgbaFrame {
 					width:    1,
 					height:   1,
 					pixels:   [id as u8; 4].into(),
-					position: clock.present(secs),
+					position: clock.present(pts_us),
 				}))
 			})
 			.unwrap()
 			.unwrap()
 		};
+		let zero = pick(Replay::Resume(0.0.into()));
+		assert_eq!(zero.pixels[0], 1);
+		assert_eq!(pick(Replay::Previous(zero.position)).pixels[0], 0);
 		let first = pick(Replay::Seek(1.0));
+		assert_eq!(Replay::Resume(first.position).target(), 1.0);
 		let second = pick(Replay::Resume(first.position));
 		let third = pick(Replay::Resume(second.position));
-		assert_eq!([first.pixels[0], second.pixels[0], third.pixels[0]], [1, 2, 3]);
-		assert_eq!(pick(Replay::Previous(third.position)).pixels[0], 2);
-		assert_eq!(pick(Replay::Resume(third.position)).pixels[0], 4);
+		assert_eq!([first.pixels[0], second.pixels[0], third.pixels[0]], [2, 3, 4]);
+		assert_eq!(pick(Replay::Previous(third.position)).pixels[0], 3);
+		let last = pick(Replay::Resume(third.position));
+		assert_eq!(last.pixels[0], 5);
+		let previous = pick(Replay::Previous(last.position));
+		assert!(previous.position == third.position);
+		assert_eq!(pick(Replay::Resume(previous.position)).pixels[0], 5);
 	}
 
 	#[test]
-	fn pause_interrupts_preroll_but_not_an_explicit_seek() {
+	fn pause_interrupts_playback_and_playing_seeks_but_not_paused_scrubs() {
+		use super::super::FrameRequest;
+
 		let control = Control::default();
-		control.set_playback(true);
-		let mut frames = [0.0, 1.0, 2.0].into_iter();
-		let mut next = || {
-			control.check()?;
-			Ok(frames.next().map(|secs| RgbaFrame {
-				width:    1,
-				height:   1,
-				pixels:   [0; 4].into(),
-				position: secs.into(),
-			}))
-		};
-		let result = replay_until(Replay::Resume(1.0.into()), || {
-			let frame = next()?;
-			control.enqueue_pause();
-			Ok(frame)
+		let next =
+			FrameRequest::Next { after: Some(1.0.into()), play_audio: true, gain: 1.0 };
+		for request in [
+			next,
+			FrameRequest::Seek { secs: 30.0, playing: true, play_audio: true },
+			FrameRequest::Seek { secs: 30.0, playing: true, play_audio: false },
+		] {
+			control.begin_request(request);
+			let mut decoded = 0;
+			let mut frame = || {
+				control.check()?;
+				decoded += 1;
+				if decoded == 5 {
+					control.enqueue_pause();
+				}
+				Ok(Some(RgbaFrame {
+					width:    1,
+					height:   1,
+					pixels:   [0; 4].into(),
+					position: (f64::from(decoded) / 30.0).into(),
+				}))
+			};
+			let replay = match request {
+				FrameRequest::Next { .. } => Replay::Resume(1.0.into()),
+				_ => Replay::Seek(30.0),
+			};
+			assert!(replay_until(replay, &mut frame).is_err());
+			control.begin_request(FrameRequest::Seek {
+				secs:       1.0,
+				playing:    false,
+				play_audio: false,
+			});
+			let scrub = replay_until(Replay::Seek(1.0), frame).unwrap().unwrap();
+			assert_eq!(scrub.position.secs, 1.0);
+			assert!(control.playback_interrupted());
+			control.begin_pause();
+			assert!(!control.playback_interrupted());
+		}
+	}
+
+	#[test]
+	fn restart_observes_pending_pause_and_newer_seek() {
+		use super::super::FrameRequest;
+
+		let control = Control::default();
+		control.enqueue_pause();
+		control.begin_request(FrameRequest::Seek {
+			secs:       0.0,
+			playing:    true,
+			play_audio: false,
 		});
-		assert!(result.is_err());
-		control.set_playback(false);
-		assert_eq!(
-			replay_until(Replay::Seek(1.0), &mut next)
-				.unwrap()
-				.unwrap()
-				.position
-				.secs,
-			1.0
-		);
+		assert!(control.check().is_err());
+		control.enqueue_seek();
 		control.begin_pause();
-		control.set_playback(true);
-		assert_eq!(next().unwrap().unwrap().position.secs, 2.0);
+		assert!(control.check().is_err());
+		assert!(control.begin_seek());
+		control.begin_request(FrameRequest::Seek {
+			secs:       2.0,
+			playing:    false,
+			play_audio: false,
+		});
+		control.enqueue_pause();
+		assert!(control.check().is_ok());
+		control.enqueue_seek();
+		assert!(control.check().is_err());
 	}
 
 	#[test]
@@ -560,25 +646,63 @@ mod tests {
 		let mkv = Command::new("ffmpeg")
 			.args(["-loglevel", "error", "-i"])
 			.arg(&moved)
-			.args(["-c", "copy", "-f", "matroska", "pipe:1"])
+			.args([
+				"-c",
+				"copy",
+				"-metadata",
+				"title=duration",
+				"-f",
+				"matroska",
+				"-write_crc32",
+				"0",
+				"pipe:1",
+			])
 			.output()
 			.unwrap();
 		fs::remove_file(moved).unwrap();
 		assert!(mkv.status.success());
-		fs::write(&path, mkv.stdout).unwrap();
+		let mut bytes = mkv.stdout;
+		fs::write(&path, &bytes).unwrap();
 		let mut reader = SymphoniaVideoStream::open_format(&MediaSource::path(&path)).unwrap();
 		let track = reader.default_track(TrackType::Video).unwrap();
 		let (id, tb) = (track.id, track.time_base);
 		let first = reader.next_packet().unwrap().unwrap();
+		let mut format = Some(reader);
 		let mut count = 1;
-		while read_packet(reader.as_mut()).unwrap().is_some() {
+		let control = Control::default();
+		while read_packet(&mut format, &control).unwrap().is_some() {
 			count += 1;
 		}
 		assert_eq!(count, 120);
 		fs::remove_file(&path).unwrap();
-		let mut format = Some(reader);
 		seek_idr(&mut format, id, tb, 0.0, 4, &Control::default()).unwrap();
 		assert_eq!(format.unwrap().next_packet().unwrap().unwrap().data, first.data);
+
+		let expect_short_read = |bytes: Vec<u8>, declared| {
+			let source = MediaSource::bytes(bytes, Some("mkv".to_owned()));
+			let reader = SymphoniaVideoStream::open_format(&source).unwrap();
+			assert_eq!(reader.media_info().duration.is_some(), declared);
+			let mut format = Some(reader);
+			for _ in 0..if declared { 120 } else { 119 } {
+				assert!(read_packet(&mut format, &control).unwrap().is_some());
+			}
+			assert!(matches!(
+				read_packet(&mut format, &control),
+				Err(symphonia::core::errors::Error::IoError(err))
+					if err.kind() == std::io::ErrorKind::UnexpectedEof
+			));
+			reprobe(&mut format).unwrap();
+			assert!(seek_idr(&mut format, id, tb, 12.0, 4, &Control::default()).is_err());
+		};
+		expect_short_read(bytes[..bytes.len() - 1].to_vec(), false);
+
+		let title = bytes
+			.windows(11)
+			.position(|w| w == b"\x7b\xa9\x88duration")
+			.unwrap();
+		bytes[title..title + 2].copy_from_slice(&[0x44, 0x89]);
+		bytes[title + 3..title + 11].copy_from_slice(&12_000_f64.to_be_bytes());
+		expect_short_read(bytes, true);
 	}
 
 	#[test]
@@ -634,5 +758,32 @@ mod tests {
 		let image = convert(4, 1, 2, true, false, &y, 4, &uv, 4, &uv[1..], 4).unwrap();
 		assert!(image[0] > image[2]);
 		assert!(image[8] < image[10]);
+	}
+
+	#[test]
+	fn android_planar_yv12_reads_padded_rows_in_logical_channel_order() {
+		let yv12 = [
+			81, 81, 81, 81, 81, 81, 0, 0, 81, 81, 81, 81, 81, 81, 0, 0, 41, 41, 41, 41, 41, 41, 0, 0,
+			41, 41, 41, 41, 41, 41, 0, 0, 240, 240, 240, 0, 110, 110, 110, 0, 90, 90, 90, 0, 240, 240,
+			240, 0,
+		];
+		let plane = |offset: usize, row, size, len| {
+			let data = &yv12[offset..];
+			let span = |n| plane_span(data.as_ptr(), n, row, 1, (0, 0), size);
+			assert_eq!(span(len - 1), None);
+			&data[span(len).unwrap()]
+		};
+		let y = plane(0, 8, (6, 4), 30);
+		let v = plane(32, 4, (3, 2), 7);
+		let u = plane(40, 4, (3, 2), 7);
+		let convert = super::super::yuv420_8bit_to_rgba8;
+		let decode = |y, u, v| convert(6, 4, 1, false, false, y, 8, u, 4, v, 4);
+		assert!(decode(&y[..29], u, v).is_err());
+		assert!(decode(y, &u[..6], v).is_err());
+		assert!(decode(y, u, &v[..6]).is_err());
+		let image = decode(y, u, v).unwrap();
+		let (top, bottom) = image.split_at(6 * 2 * 4);
+		assert!(top.chunks_exact(4).all(|p| p == [254, 0, 0, 255]));
+		assert!(bottom.chunks_exact(4).all(|p| p == [0, 0, 255, 255]));
 	}
 }

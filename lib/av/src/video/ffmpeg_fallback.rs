@@ -37,6 +37,13 @@ const MAX_VIDEO_DIM: u32 = 8192;
 /// Maximum total pixels per frame accepted from `ffprobe`.
 const MAX_VIDEO_PIXELS: u64 = 7680 * 4320;
 
+#[cfg(any(target_os = "android", all(test, unix)))]
+pub(super) fn available_on_path(path: &std::ffi::OsStr) -> bool {
+	["ffprobe", "ffmpeg"]
+		.into_iter()
+		.all(|program| stencil_os::path::which(program, path, Some(Path::new("."))).is_some())
+}
+
 /// Probed metadata from `ffprobe`.
 #[derive(Clone, Debug)]
 struct ProbedStream {
@@ -856,6 +863,22 @@ mod tests {
 	use super::*;
 
 	const TIMEOUT: Duration = Duration::from_secs(3);
+
+	#[test]
+	fn fallback_requires_both_executables() {
+		let dir = std::env::temp_dir().join(format!("stencil-av-tools-{}", std::process::id()));
+		std::fs::create_dir(&dir).unwrap();
+		let exe = std::env::current_exe().unwrap();
+		let path = dir.as_os_str();
+		assert!(!available_on_path(path));
+		std::os::unix::fs::symlink(&exe, dir.join("ffprobe")).unwrap();
+		assert!(!available_on_path(path));
+		std::os::unix::fs::symlink(&exe, dir.join("ffmpeg")).unwrap();
+		assert!(available_on_path(path));
+		std::fs::remove_file(dir.join("ffprobe")).unwrap();
+		assert!(!available_on_path(path));
+		std::fs::remove_dir_all(dir).unwrap();
+	}
 
 	#[test]
 	fn closing_does_not_wait_for_the_controller() {

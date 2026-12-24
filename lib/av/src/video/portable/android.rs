@@ -25,6 +25,7 @@ use super::{
 };
 
 mod image;
+mod mp4;
 use image::Reader;
 
 const EOS: u32 = 4; // AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM
@@ -45,22 +46,18 @@ pub(super) struct Avc {
 	pub control:    Arc<avc::Control>,
 	pub audio_tb:   Option<TimeBase>,
 	pub audio_from: f64,
-	pub exhausted:  bool,
 	pub resumed:    bool,
+	pub exhausted:  bool,
 	params:         VideoCodecParameters,
 	config:         avc::Config,
 	decoder:        Option<Decoder>,
 	software:       bool,
-	mp4:            bool,
+	mp4:            Option<mp4::Extractor>,
 	start_at:       Option<Timestamp>,
 }
 
 impl Avc {
-	pub fn new(
-		params: &VideoCodecParameters,
-		audio_tb: Option<TimeBase>,
-		mp4: bool,
-	) -> Result<Self> {
+	pub fn new(params: &VideoCodecParameters, audio_tb: Option<TimeBase>) -> Result<Self> {
 		let config = params
 			.extra_data
 			.iter()
@@ -77,22 +74,83 @@ impl Avc {
 			config,
 			decoder: None,
 			software: false,
-			mp4,
+			mp4: None,
 			start_at: None,
 		})
 	}
 
-	pub fn decoder(&mut self) -> Result<&mut Decoder> {
-		Ok(match &mut self.decoder {
+	pub fn open_mp4(
+		&mut self,
+		file: Result<std::fs::File>,
+		video_id: u32,
+		audio_id: Option<u32>,
+		format: Box<dyn symphonia::core::formats::FormatReader>,
+	) -> Option<Box<dyn symphonia::core::formats::FormatReader>> {
+		let mut mp4 = match file.and_then(|file| mp4::Extractor::open(file, video_id)) {
+			Ok(mp4) => mp4,
+			Err(err) => {
+				tracing::debug!(%err, "native MP4 demux unavailable; using Symphonia");
+				return Some(format);
+			},
+		};
+		if let Some(id) = audio_id
+			&& mp4.open_audio(id, format)
+		{
+			self.audio_tb = TimeBase::try_from_recip(1_000_000);
+		}
+		self.mp4 = Some(mp4);
+		None
+	}
+
+	fn decoder(&mut self) -> Result<(&mut Decoder, Option<&mut mp4::Extractor>)> {
+		let decoder = match &mut self.decoder {
 			Some(decoder) => decoder,
 			slot => slot.insert(Decoder::new(
 				&self.params,
 				&self.config,
 				Arc::clone(&self.control),
 				self.software,
-				self.mp4,
 			)?),
-		})
+		};
+		Ok((decoder, self.mp4.as_mut()))
+	}
+
+	pub fn drain(&mut self) -> Result<Option<RgbaFrame>> {
+		self.exhausted = true;
+		self.decoder()?.0.drain()
+	}
+
+	pub fn next_mp4(&mut self, play_audio: bool) -> Result<Demux> {
+		self.control.check()?;
+		let audio_from = self.audio_from;
+		let (decoder, mp4) = self.decoder()?;
+		let mp4 = mp4.ok_or(AvError::NoVideoTrack)?;
+		loop {
+			decoder.control.check()?;
+			let current = mp4.current();
+			if play_audio
+				&& let Some(packet) =
+					mp4.separate_audio(current.map(|(_, pts)| pts), audio_from, &decoder.control)?
+			{
+				return Ok(Demux::Audio(packet));
+			}
+			let Some((video, pts)) = current else {
+				return decoder.drain().map(Demux::Frame);
+			};
+			if video {
+				let frame = decoder.decode_packet(Input::Mp4(mp4), pts.max(0) as u64)?;
+				mp4.advance();
+				if frame.is_some() {
+					return Ok(Demux::Frame(frame));
+				}
+			} else {
+				let packet = if play_audio { mp4.audio(pts) } else { None };
+				mp4.advance();
+				if let Some(packet) = packet {
+					return Ok(Demux::Audio(packet));
+				}
+			}
+		}
 	}
 
 	pub fn decode_packet(&mut self, packet: &Packet, pts: f64) -> Result<Option<RgbaFrame>> {
@@ -105,8 +163,21 @@ impl Avc {
 			}
 			self.start_at = None;
 		}
-		self.decoder()?.decode_packet(&packet.data, pts)
+		self
+			.decoder()?
+			.0
+			.decode_packet(Input::Sized(&packet.data), (pts * 1e6).round() as u64)
 	}
+}
+
+pub(super) enum Demux {
+	Frame(Option<RgbaFrame>),
+	Audio(Packet),
+}
+
+enum Input<'a> {
+	Sized(&'a [u8]),
+	Mp4(&'a mut mp4::Extractor),
 }
 
 impl SymphoniaVideoStream {
@@ -129,8 +200,7 @@ impl SymphoniaVideoStream {
 			return self.decode_once(request);
 		};
 		avc.resumed = false;
-		avc.control
-			.set_playback(matches!(request, FrameRequest::Next { after: Some(_), .. }));
+		avc.control.begin_request(request);
 		let poster = matches!(request, FrameRequest::Next { after: None, .. });
 		let _guard = poster.then(|| POSTER.lock());
 		let after = match request {
@@ -193,18 +263,31 @@ impl SymphoniaVideoStream {
 		};
 		avc.control.check()?;
 		avc.decoder = None;
-		if avc.exhausted {
-			avc::reprobe(&mut self.format)?;
-			avc.exhausted = false;
+		avc.control.check()?;
+		if let Some(mp4) = &mut avc.mp4 {
+			let start = request.seek_from();
+			mp4.seek(start)?;
+			if start > 0.0
+				&& let Some(earlier) = request.previous_preroll(|| mp4.current().map(|(_, pts)| pts))
+			{
+				avc.control.check()?;
+				mp4.seek(earlier)?;
+			}
+		} else {
+			if avc.exhausted {
+				avc::reprobe(&mut self.format)?;
+				avc.exhausted = false;
+			}
+			avc.start_at = avc::seek_idr(
+				&mut self.format,
+				self.video_track,
+				self.video_tb,
+				request.seek_from(),
+				avc.config.length_size,
+				&avc.control,
+			)?;
 		}
-		avc.start_at = avc::seek_idr(
-			&mut self.format,
-			self.video_track,
-			self.video_tb,
-			request.target(),
-			avc.config.length_size,
-			&avc.control,
-		)?;
+		avc.control.check()?;
 		avc.audio_from = request.target();
 		avc.resumed = matches!(request, avc::Replay::Resume(_));
 		if let Some(dec) = self.audio_decoder.as_mut() {
@@ -213,6 +296,7 @@ impl SymphoniaVideoStream {
 		if let Some(sink) = self.audio_sink.as_mut() {
 			sink.flush();
 			if play_audio {
+				avc.control.check()?;
 				sink.resume();
 			}
 		}
@@ -226,7 +310,7 @@ enum Output {
 	Buffer(usize, BufferInfo),
 }
 
-pub(super) struct Decoder {
+struct Decoder {
 	// Release the codec before its output surface.
 	codec:         MediaCodec,
 	reader:        Reader,
@@ -250,7 +334,6 @@ impl Decoder {
 		config: &avc::Config,
 		control: Arc<avc::Control>,
 		software: bool,
-		mp4: bool,
 	) -> Result<Self> {
 		let width = u32::from(params.width.unwrap_or_default());
 		let height = u32::from(params.height.unwrap_or_default());
@@ -314,7 +397,7 @@ impl Decoder {
 			finishing: false,
 			ended: false,
 			frames: VecDeque::new(),
-			clock: avc::DisplayClock::new(mp4),
+			clock: avc::DisplayClock::default(),
 		})
 	}
 
@@ -325,21 +408,25 @@ impl Decoder {
 			if let Ok(err) = self.errors.try_recv() {
 				return Err(codec_error(err));
 			}
+			if let Ok(value) = rx.try_recv() {
+				return Ok(Some(value));
+			}
 			let remaining = timeout.saturating_sub(start.elapsed());
 			if remaining.is_zero() {
-				return Ok(rx.try_recv().ok());
+				return Ok(None);
 			}
-			match rx.recv_timeout(remaining.min(Duration::from_millis(20))) {
-				Ok(value) => return Ok(Some(value)),
-				Err(flume::RecvTimeoutError::Timeout) => {},
-				Err(err) => return Err(error(err)),
+			if let Ok(result) = flume::Selector::new()
+				.recv(rx, |value| value.map_err(error))
+				.recv(&self.errors, |err| Err(err.map_or_else(error, codec_error)))
+				.wait_timeout(remaining.min(Duration::from_millis(20)))
+			{
+				return result.map(Some);
 			}
 		}
 	}
 
-	pub fn decode_packet(&mut self, data: &[u8], pts_secs: f64) -> Result<Option<RgbaFrame>> {
-		self.queue(data, (pts_secs * 1e6).round() as u64, 0)?;
-		self.clock.submit(pts_secs)?;
+	fn decode_packet(&mut self, input: Input<'_>, pts: u64) -> Result<Option<RgbaFrame>> {
+		self.queue(input, pts, 0)?;
 		if self.frames.is_empty() {
 			self.receive(Duration::ZERO)?;
 		}
@@ -348,7 +435,7 @@ impl Decoder {
 
 	pub fn drain(&mut self) -> Result<Option<RgbaFrame>> {
 		if !self.finishing {
-			self.queue(&[], 0, EOS)?;
+			self.queue(Input::Sized(&[]), 0, EOS)?;
 			self.finishing = true;
 		}
 		while !self.ended && self.frames.is_empty() {
@@ -357,7 +444,7 @@ impl Decoder {
 		Ok(self.frames.pop_front())
 	}
 
-	fn queue(&mut self, data: &[u8], pts: u64, flags: u32) -> Result<()> {
+	fn queue(&mut self, input: Input<'_>, pts: u64, flags: u32) -> Result<()> {
 		// An output buffer may need releasing before another input is available.
 		let start = std::time::Instant::now();
 		loop {
@@ -368,8 +455,11 @@ impl Decoder {
 						.recv_timeout(Duration::from_millis(50))
 						.map_or_else(|_| error("input buffer unavailable"), codec_error)
 				})?;
-				let len = avc::write_sample(data, self.length_size, buffer)
-					.ok_or_else(|| error("invalid or oversized AVC sample"))?;
+				let len = match input {
+					Input::Sized(data) => avc::write_sample(data, self.length_size, buffer)
+						.ok_or_else(|| error("invalid or oversized AVC sample"))?,
+					Input::Mp4(mp4) => mp4.read(buffer)?,
+				};
 				return self
 					.codec
 					.queue_input_buffer_by_index(index, 0, len, pts, flags)
@@ -401,21 +491,19 @@ impl Decoder {
 						.release_output_buffer_by_index(index, render)
 						.map_err(codec_error)?;
 					if render {
-						let position = self.clock.present(info.presentation_time_us() as f64 / 1e6);
+						let position = self.clock.present(info.presentation_time_us());
 						let start = std::time::Instant::now();
 						loop {
+							let remaining = WAIT.saturating_sub(start.elapsed());
+							if remaining.is_zero() || self.wait(&self.reader.ready, remaining)?.is_none() {
+								return Err(error("decoder stalled waiting for image"));
+							}
 							match self.reader.frame(position, self.bt709, self.full_range) {
 								Ok(Some(frame)) => {
 									self.frames.push_back(frame);
 									break;
 								},
-								Ok(None) if start.elapsed() < WAIT => {
-									self.control.check()?;
-									if let Ok(err) = self.errors.recv_timeout(Duration::from_millis(1)) {
-										return Err(codec_error(err));
-									}
-								},
-								Ok(None) => return Err(error("decoder stalled waiting for image")),
+								Ok(None) => {},
 								Err(err) => {
 									self.invalid_image = true;
 									return Err(err);

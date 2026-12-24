@@ -1,4 +1,8 @@
-use std::ptr::{self, NonNull};
+use std::{
+	ffi::c_void,
+	ptr::{self, NonNull},
+	sync::atomic::{AtomicUsize, Ordering},
+};
 
 use ndk::native_window::NativeWindow;
 use ndk_sys as ffi;
@@ -17,13 +21,35 @@ fn check(status: ffi::media_status_t) -> Result<()> {
 	Ok(())
 }
 
-pub(super) struct Reader(NonNull<ffi::AImageReader>);
+static NEXT_TOKEN: AtomicUsize = AtomicUsize::new(1);
+static LISTENERS: super::Mutex<Vec<(usize, flume::Sender<()>)>> =
+	parking_lot::const_mutex(Vec::new());
+
+extern "C" fn image_available(context: *mut c_void, _: *mut ffi::AImageReader) {
+	if let Some((_, wake)) = LISTENERS
+		.lock()
+		.iter()
+		.find(|(token, _)| *token == context.addr())
+	{
+		let _ = wake.try_send(());
+	}
+}
+
+pub(super) struct Reader {
+	raw:              NonNull<ffi::AImageReader>,
+	token:            usize,
+	pub(super) ready: flume::Receiver<()>,
+}
 
 impl Drop for Reader {
 	fn drop(&mut self) {
+		LISTENERS.lock().retain(|(token, _)| *token != self.token);
 		// SAFETY: the reader owns this handle, and acquired images never escape
-		// frame().
-		unsafe { ffi::AImageReader_delete(self.0.as_ptr()) };
+		// frame(). A queued callback can only look up the retired token.
+		unsafe {
+			ffi::AImageReader_setImageListener(self.raw.as_ptr(), ptr::null_mut());
+			ffi::AImageReader_delete(self.raw.as_ptr());
+		}
 	}
 }
 
@@ -33,7 +59,19 @@ impl Reader {
 		// SAFETY: dimensions were admitted by the decoder; the out pointer is
 		// writable.
 		check(unsafe { ffi::AImageReader_new(width as i32, height as i32, YUV, 2, &mut reader) })?;
-		Ok(Self(NonNull::new(reader).ok_or_else(|| error("missing image reader"))?))
+		let raw = NonNull::new(reader).ok_or_else(|| error("missing image reader"))?;
+		let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+		let (wake, ready) = flume::bounded(1);
+		let reader = Self { raw, token, ready };
+		LISTENERS.lock().push((token, wake));
+		let mut listener = ffi::AImageReader_ImageListener {
+			context:          ptr::without_provenance_mut(token),
+			onImageAvailable: Some(image_available),
+		};
+		// SAFETY: the live reader copies the listener; its context is an opaque
+		// integer, never dereferenced, even if a callback outlives the reader.
+		check(unsafe { ffi::AImageReader_setImageListener(raw.as_ptr(), &mut listener) })?;
+		Ok(reader)
 	}
 
 	pub(super) fn window(&self) -> Result<NativeWindow> {
@@ -41,7 +79,7 @@ impl Reader {
 		// SAFETY: self keeps the reader and its borrowed window alive while we
 		// acquire a reference.
 		unsafe {
-			check(ffi::AImageReader_getWindow(self.0.as_ptr(), &mut window))?;
+			check(ffi::AImageReader_getWindow(self.raw.as_ptr(), &mut window))?;
 			let ptr = NonNull::new(window).ok_or_else(|| error("missing decoder surface"))?;
 			Ok(NativeWindow::clone_from_ptr(ptr))
 		}
@@ -56,7 +94,7 @@ impl Reader {
 		let mut ptr = ptr::null_mut();
 		// SAFETY: the reader is live; acquisition writes an owned image on
 		// success.
-		let status = unsafe { ffi::AImageReader_acquireNextImage(self.0.as_ptr(), &mut ptr) };
+		let status = unsafe { ffi::AImageReader_acquireNextImage(self.raw.as_ptr(), &mut ptr) };
 		if status == ffi::media_status_t::AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE {
 			return Ok(None);
 		}

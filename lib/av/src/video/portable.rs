@@ -299,10 +299,10 @@ impl PortableStream {
 		}
 	}
 
-	fn seek(&mut self, secs: f64, play_audio: bool) -> Result<Option<RgbaFrame>> {
+	fn seek(&mut self, secs: f64, playing: bool, play_audio: bool) -> Result<Option<RgbaFrame>> {
 		match self {
 			Self::Avi(s) => s.seek(secs),
-			Self::Symphonia(s) => s.decode(FrameRequest::Seek { secs, play_audio }),
+			Self::Symphonia(s) => s.decode(FrameRequest::Seek { secs, playing, play_audio }),
 		}
 	}
 
@@ -467,6 +467,7 @@ fn run_worker(
 	let mut pts_origin = last.secs;
 	let mut wall_origin = Instant::now();
 	let mut pending_cmd: Option<Cmd> = None;
+	let audio_enabled = |muted: bool, rate: f32| !muted && (rate - 1.0).abs() < 0.05;
 
 	loop {
 		#[cfg(target_os = "android")]
@@ -484,23 +485,43 @@ fn run_worker(
 			}
 		};
 
+		let play_audio = audio_enabled(muted, rate);
 		if let Some(cmd) = cmd {
 			match cmd {
 				Cmd::Play => {
+					playing = true;
 					let was_ended = shared.lock().ended;
 					if was_ended {
 						stream.flush_audio();
-						if let Ok(Some(frame)) = stream.seek(0.0, !muted && (rate - 1.0).abs() < 0.05) {
+						let restart = stream.seek(0.0, playing, play_audio);
+						#[cfg(target_os = "android")]
+						if shared
+							.lock()
+							.control
+							.as_ref()
+							.is_some_and(|c| c.interrupted())
+						{
+							continue;
+						}
+						if let Ok(Some(frame)) = restart {
 							last = frame.position;
 							publish_frame(&shared, frame, wake.as_ref());
 						} else {
 							last = 0.0.into();
 						}
 					}
-					playing = true;
 					pts_origin = last.secs;
 					wall_origin = Instant::now();
 					stream.set_audio_volume(if muted { 0.0 } else { volume });
+					#[cfg(target_os = "android")]
+					if shared
+						.lock()
+						.control
+						.as_ref()
+						.is_some_and(|c| c.playback_interrupted())
+					{
+						continue;
+					}
 					stream.resume_audio();
 					{
 						let mut s = shared.lock();
@@ -531,7 +552,7 @@ fn run_worker(
 						.duration_secs
 						.map_or_else(|| secs.max(0.0), |dur| secs.clamp(0.0, dur));
 					stream.flush_audio();
-					let result = stream.seek(target, playing && !muted && (rate - 1.0).abs() < 0.05);
+					let result = stream.seek(target, playing, play_audio);
 					#[cfg(target_os = "android")]
 					if shared
 						.lock()
@@ -555,7 +576,11 @@ fn run_worker(
 							tracing::debug!(%err, target, "portable video seek failed");
 						},
 					}
-					shared.lock().ended = false;
+					{
+						let mut s = shared.lock();
+						s.playing = playing;
+						s.ended = false;
+					}
 					pts_origin = last.secs;
 					wall_origin = Instant::now();
 				},
@@ -608,6 +633,17 @@ fn run_worker(
 					break;
 				},
 			}
+			#[cfg(target_os = "android")]
+			if playing
+				&& !play_audio
+				&& audio_enabled(muted, rate)
+				&& let PortableStream::Symphonia(s) = &stream
+				&& s
+					.avc()
+					.is_some_and(|avc| !avc.control.playback_interrupted())
+			{
+				stream.resume_audio();
+			}
 			continue;
 		}
 
@@ -615,7 +651,6 @@ fn run_worker(
 			continue;
 		}
 
-		let play_audio = !muted && (rate - 1.0).abs() < 0.05;
 		let gain = if play_audio { volume } else { 0.0 };
 		let result = stream.next_video_frame(Some(last), play_audio, gain);
 		#[cfg(target_os = "android")]
@@ -658,7 +693,7 @@ fn run_worker(
 			Ok(None) => {
 				if looping {
 					stream.flush_audio();
-					let restart = stream.seek(0.0, play_audio);
+					let restart = stream.seek(0.0, playing, play_audio);
 					#[cfg(target_os = "android")]
 					if shared
 						.lock()
@@ -721,7 +756,7 @@ fn publish_frame(shared: &Arc<Mutex<SharedState>>, frame: RgbaFrame, wake: Optio
 #[derive(Clone, Copy)]
 enum FrameRequest {
 	Next { after: Option<FramePosition>, play_audio: bool, gain: f32 },
-	Seek { secs: f64, play_audio: bool },
+	Seek { secs: f64, playing: bool, play_audio: bool },
 	Step { delta: i32, current_pts: FramePosition },
 }
 
@@ -919,14 +954,33 @@ struct SymphoniaVideoStream {
 
 impl SymphoniaVideoStream {
 	fn open_format(source: &MediaSource) -> Result<Box<dyn FormatReader>> {
-		let (mss, hint) = open_media_source_stream(source)?;
+		Self::probe_format(open_media_source_stream(source)?)
+	}
+
+	fn probe_format(
+		(mss, hint): (
+			symphonia::core::io::MediaSourceStream<'static>,
+			symphonia::core::formats::probe::Hint,
+		),
+	) -> Result<Box<dyn FormatReader>> {
 		symphonia::default::get_probe()
 			.probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
 			.map_err(|e| AvError::UnsupportedFormat(format!("symphonia probe failed: {e}")))
 	}
 
 	fn open(source: &MediaSource, headless: bool) -> Result<Self> {
+		#[cfg(not(target_os = "android"))]
 		let format = Self::open_format(source)?;
+		#[cfg(target_os = "android")]
+		let (format, file) = match source {
+			MediaSource::Path(path) => {
+				let file = File::open(path)?;
+				let fd = file.try_clone();
+				let stream = crate::audio::video_file_stream(source, file);
+				(Self::probe_format(stream)?, Some(fd))
+			},
+			MediaSource::Bytes { .. } => (Self::open_format(source)?, None),
+		};
 		let video_track = format
 			.default_track(TrackType::Video)
 			.or_else(|| {
@@ -954,9 +1008,7 @@ impl SymphoniaVideoStream {
 				let audio_tb = format
 					.default_track(TrackType::Audio)
 					.and_then(|t| t.time_base);
-				let mp4 = format.format_info().format
-					== symphonia::core::formats::well_known::FORMAT_ID_ISOMP4;
-				(SymphoniaVideoCodec::Avc(android::Avc::new(vparams, audio_tb, mp4)?), "H.264")
+				(SymphoniaVideoCodec::Avc(android::Avc::new(vparams, audio_tb)?), "H.264")
 			},
 			other => {
 				return Err(AvError::UnsupportedFormat(format!(
@@ -1016,8 +1068,27 @@ impl SymphoniaVideoStream {
 			backend: "Portable",
 		};
 
+		#[cfg(target_os = "android")]
+		let mut video_codec = video_codec;
+		#[cfg(target_os = "android")]
+		let format = if let SymphoniaVideoCodec::Avc(avc) = &mut video_codec
+			&& format.format_info().format == symphonia::core::formats::well_known::FORMAT_ID_ISOMP4
+		{
+			let fd = match (file, source) {
+				(Some(fd), _) => fd.map_err(AvError::Io),
+				(None, MediaSource::Bytes { data, hint_ext }) => {
+					super::materialize_bytes(data, hint_ext.as_deref()).map(|(file, _temp)| file)
+				},
+				(None, MediaSource::Path(_)) => unreachable!(),
+			};
+			avc.open_mp4(fd, video_track.id, audio_track_id, format)
+		} else {
+			Some(format)
+		};
+		#[cfg(not(target_os = "android"))]
+		let format = Some(format);
 		Ok(Self {
-			format: Some(format),
+			format,
 			video_track: video_track.id,
 			video_tb: video_track.time_base,
 			video_codec,
@@ -1038,29 +1109,36 @@ impl SymphoniaVideoStream {
 	fn decode_once(&mut self, request: FrameRequest) -> Result<Option<RgbaFrame>> {
 		match request {
 			FrameRequest::Next { play_audio, gain, .. } => self.next_video_frame(play_audio, gain),
-			FrameRequest::Seek { secs, play_audio } => self.seek(secs, play_audio),
+			FrameRequest::Seek { secs, playing, play_audio } => self.seek(secs, playing && play_audio),
 			FrameRequest::Step { delta, current_pts } => self.step_frame(delta, current_pts),
 		}
 	}
 
 	fn next_video_frame(&mut self, play_audio: bool, gain: f32) -> Result<Option<RgbaFrame>> {
 		loop {
-			let format = self.format.as_mut().ok_or(AvError::NoVideoTrack)?;
-			let packet = match &self.video_codec {
+			let packet = match (&mut self.video_codec, self.format.as_mut()) {
 				#[cfg(target_os = "android")]
-				SymphoniaVideoCodec::Avc(avc) => {
-					avc.control.check()?;
-					avc::read_packet(format.as_mut())
+				(SymphoniaVideoCodec::Avc(avc), None) => match avc.next_mp4(play_audio)? {
+					android::Demux::Frame(frame) => return Ok(frame),
+					android::Demux::Audio(packet) => Ok(Some(packet)),
 				},
-				_ => format.next_packet(),
+				#[cfg(target_os = "android")]
+				(SymphoniaVideoCodec::Avc(avc), Some(_)) => {
+					avc.control.check()?;
+					if avc.exhausted {
+						return avc.drain();
+					}
+					avc::read_packet(&mut self.format, &avc.control)
+				},
+				(_, Some(format)) => format.next_packet(),
+				(_, None) => return Err(AvError::NoVideoTrack),
 			};
 			let packet = match packet {
 				Ok(Some(pkt)) => pkt,
 				Ok(None) => {
 					#[cfg(target_os = "android")]
 					if let SymphoniaVideoCodec::Avc(avc) = &mut self.video_codec {
-						avc.exhausted = true;
-						return avc.decoder()?.drain();
+						return avc.drain();
 					}
 					if let SymphoniaVideoCodec::Av1(av1) = &mut self.video_codec {
 						let pts = self.frame_index as f64 / f64::from(self.info.fps.max(1.0));
