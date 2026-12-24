@@ -569,6 +569,9 @@ impl Body {
 	fn options(self, schemes: Schemes) -> Options {
 		Options {
 			breaks: true,
+			// Give the prose hook the whole run, not the tail of a path
+			// that Markdown already turned into a location link.
+			skip_bare_locations: true,
 			recover_svg: self == Self::Reply,
 			math: self.math(),
 			schemes,
@@ -1581,11 +1584,14 @@ fn footnote_ref(ui: &mut Document, parent: NodeId, n: &str) {
 	ui.append(parent, el);
 }
 
-/// Whether `text` may hold a path [`pathlink::names_file`] takes: one has an
-/// extension and a separator or a position. Spares reading the characters
-/// of prose that has neither.
+/// Whether `text` may hold a path [`pathlink::names_file`] takes. Avoid
+/// reading its characters when it cannot contain a file reference.
 fn may_name_file(text: &str) -> bool {
-	text.contains('.') && text.contains(['/', '\\', ':', '#', '(', '"'])
+	if text.contains('.') {
+		text.contains(['/', '\\', ':', '#', '(', '"'])
+	} else {
+		text.contains(['/', '\\']) && text.contains([':', '#', '(', '"'])
+	}
 }
 
 /// `spans` (prose) with the file paths in their plain runs
@@ -1698,6 +1704,10 @@ mod tests {
 		assert_eq!(drawn("open a/100%.md now"), "open [a/100%.md → a/100%25.md] now");
 		// A mention's `@` stays out of the link.
 		assert_eq!(drawn("tell @src/a.rs"), "tell @[src/a.rs → src/a.rs]");
+		assert_eq!(
+			drawn("See build/Makefile:3–7."),
+			"See [build/Makefile:3–7 → build/Makefile#L3-L7]."
+		);
 		// Words that are not files stay as written.
 		for not in ["call ui.now or app.render", "and/or TCP/IP", "https://x.io/a.html", "v1.2/3"] {
 			assert_eq!(drawn(not), not);

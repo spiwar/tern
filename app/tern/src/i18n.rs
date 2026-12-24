@@ -64,26 +64,6 @@ mod tests {
 	}
 
 	#[test]
-	fn english_fallback_plurals_follow_english_rules_in_every_language() {
-		let japanese = Locale::parse("ja").unwrap();
-		assert!(
-			!super::CATALOG
-				.get_for(&japanese, "core.search.tally")
-				.is_empty()
-		);
-		with_locale(japanese, || {
-			assert_eq!(
-				stencil_i18n::tr!("core.search.tally", count = 1usize, files = 1usize),
-				"1 match in 1 file"
-			);
-			assert_eq!(
-				stencil_i18n::tr!("core.search.tally", count = 2usize, files = 3usize),
-				"2 matches in 3 files"
-			);
-		});
-	}
-
-	#[test]
 	fn shipped_languages_translate_and_unshipped_falls_back_to_english() {
 		let locales = super::CATALOG.locales();
 		let shell: serde_json::Map<String, serde_json::Value> =

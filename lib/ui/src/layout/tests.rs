@@ -781,11 +781,12 @@ fn table_measure_gives_prose_the_room_short_columns_spare_on_two_lines() {
 	// hold the prose's measure and the label only wrapped, to two lines at
 	// most, while the date (under half the floor) stays whole; 380px hold less
 	// than the measure and still fit; 300px are under the floors and scroll,
-	// the label whole again.
+	// the label whole again. The text is small enough for that in system
+	// fonts wider than the Mac's.
 	let mut d = doc(
-		"table{border-collapse:collapse;-stencil-table-floor:200px;-stencil-table-measure:\
-		 300px}td{padding:0}.wide{width:4000px}.fits{width:480px}.tight{width:380px}.scrolls{width:\
-		 300px}",
+		"table{font-size:13px;border-collapse:collapse;-stencil-table-floor:200px;\
+		 -stencil-table-measure:300px}td{padding:0}.wide{width:4000px}.fits{width:480px}.\
+		 tight{width:380px}.scrolls{width:300px}",
 	);
 	let prose = "Rescanned work folds before mounting and mounted folded blocks as stubs";
 	let texts = ["06-14", "Rarely, a borderline repro", prose];

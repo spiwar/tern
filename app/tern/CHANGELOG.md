@@ -13,7 +13,21 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- On Android, some H.264 videos could fail to play, show blank previews or report an unsupported format error
+
+## 1.0.4
+
 ### Added
+
+- **Sound while Tern is in front**: hear an agent in another pane waiting for you or ending its turn (Settings › Agents › Notifications, off by default)
+
+#### macOS
+
+- Settings › Agents › Notifications › Dock badge counts panes with unread requests, finished turns or failed turns, even with system notifications off
 
 #### Plugins
 
@@ -21,105 +35,88 @@ versions (`src/changelog.rs`).
 
 ### Changed
 
-- Tables in chats have padded cells and give long text a readable width: short columns wrap to two lines first, then the table scrolls sideways
-- Scrolling a chat takes the GPU far less work under the composer and the Latest button, most of all in light themes
-- Chats, menus and Settings scroll with less GPU work on phones, most of all with Qualcomm Adreno graphics
-- Fast terminal output uses a fifth to a third less CPU, and output full of links almost 90% less
-- Text, emoji and blurred panels use less video memory, and long formatted text wraps to a new width faster
+- **Lighter on your machine**: scrolling uses less GPU, fast terminal output less CPU, and text and blurred panels less video memory
+- **Easier-to-read chat tables**: cells are padded, and wide tables scroll sideways instead of squeezing long text
 
 ### Fixed
 
-- Links in scrollback could open another address after the window was resized while new links kept coming
-- Columns scrolled under a chat table's pinned first column showed through it
-- Idle omp and agent chats could end at a bare shell prompt instead of going to sleep (Settings › Agents › Hibernate idle panes)
-- `tern hibernate` could kill an omp chat that was still saving, such as a renewed login
-- Going back to a sleeping omp chat you had only typed in failed with "Session file was moved or deleted"
-- Files or text dropped just as the view under the pointer redrew were ignored
-- Pasting over a selection could freeze the editor with word wrap on and deleted lines visible inline
-- Opening a YAML file nested thousands of levels deep crashed Tern
-- Semantic highlighting from some language servers could color the wrong part of a line in the editor
-- The added and removed line counts in a git diff's header stacked on two lines, and ran together on phones
-- Tooltips with a long file path ran past their edge and over the window instead of wrapping
+- Long output could flash, go blank or fade back in while you resized its pane
+- On a busy computer, Tern could give up on its session daemon before it had started
+- Links in scrollback could open the wrong address after resizing the window
+- Files or text dropped onto Tern were sometimes ignored
+- File paths with spaces could not be opened from terminal output, or from agent chats when quoted or in inline code
+- The editor could freeze when pasting over a selection, crash on deeply nested YAML, or highlight the wrong part of a line
+- Long file paths ran past the edge of tooltips
 - M4A audio could not replay or loop after reaching the end
-- System notifications could stay on screen after a program stopped waiting for you or you had seen its pane
-- Agent notifications showed a box or question mark in place of a session's icon
-- Processes showed an error instead of the list in Japanese, Hungarian and Norwegian, or when a filter or a parent process's name contained `%`
-- Without a UTF-8 locale, `tmux -CC` could open blank and plain `tmux` panes could lose their directory and status line
-- Dock layout: the Notification Center slid in from the right edge, then opened again from the bell, and slid away when closed
-- Settings › Agents offered Hibernate idle panes where panes cannot hibernate, and could hide Wake on typing in a browser
-- Search command views could show missing results or wrong counts for commands like `rg -efoo` or `grep -nC 2`
-- Floating controls and the Native or Raw choice over a command view could be hard to read on a contrasting background
-- Usage widgets had no provider logo in many languages, and said that omp isn't installed in English whatever Tern's language
-- In Files, AltGr+N opened New File instead of typing its character
-- Additional windows could show you as signed out of Stencil and refuse to start sign-in
-- Parts of the file explorer, disassembler, widgets, SQLite dialogs, project search and settings were in English in Simplified Chinese
+- Notifications could stay on screen after you had seen their pane, or show a box in place of the session's icon
+- Processes showed an error instead of the list in some languages, or when a name or filter contained `%`
+- tmux panes could open blank or lose their directory and status line without a UTF-8 locale
+- Search command views could show missing results or wrong counts
+- Usage widgets could lack provider logos or wrongly say that omp isn't installed
+- AltGr+N in Files opened New File instead of typing its character
+- After an update, a window could show new blank shells and chats in place of the ones still running
+- Additional windows could show you as signed out of Stencil and refuse to sign in
+- Parts of Tern were still in English in Simplified Chinese
 
 #### omp & agent chats
 
-- Reopen closed tab could bring back agent chats that accepted typing but never sent prompts or showed slash-command completion
-- Long permission choices in agent chats could push the button Enter selects off screen
-- An approval that an Antigravity subagent had stopped waiting for stayed open, so the chat kept asking for you and Allow did nothing
-- Editing an earlier prompt in an Antigravity chat (agy 1.6.0 or later) made it forget the files it had read and commands it had run
-- Long-running agent chats whose scrollback was still loading when Tern reattached could open blank until restarted
-- Quitting omp could leave text like `tsp;e;{"ev":"ack",…}` at the shell prompt, mostly on remote hosts
-- Bash command previews could bounce up and down while a short loop ran in an omp chat
-- Clicking the path of a file omp is still reading said "File not found" when omp had asked a question about it
-- Approvals didn't say which subagent asked, and an Antigravity subagent's commands showed in the main chat as the main agent's
-- Antigravity subagents showed failed commands as successful, with cut-off arguments and wrong times and line numbers
-- Pictures that Antigravity or its subagents looked at didn't show in the chat
-- Subagents' thoughts showed as replies and split the "Worked for" fold on a subagent's page
-- With omp's Tool Activity on Concise, calls made at once split the "Worked for" fold in two, and a folded call didn't open
-- The scrollbar covered the tabs in Background jobs, and a diagonal swipe over tabs could scroll them the wrong way
-- Oversized provider logos covered the buttons and tabs next to them in omp's Provider icon sheet
-- After signing in to an agent with another account, its chat could keep showing the previous account's limits
-- Scrolling a chat while an agent worked used more GPU than needed at fractional display scales
+- Idle chats could end at a shell prompt instead of going to sleep, lose a renewed login, or fail to wake
+- Reopened or reattached chats could come back blank, or accept typing without sending it
+- Long permission choices could push the selected button off screen
+- Approvals didn't say which subagent asked
+- Antigravity: approvals could get stuck open, and editing an earlier prompt lost the agent's context
+- Antigravity: pictures were missing, and subagents' commands showed wrong results or appeared in the main chat
+- Subagents' thoughts showed as replies, and "Worked for" folds could split in two
+- Quitting omp could leave stray text at the shell prompt
+- Bash command previews could bounce up and down
+- Clicking the path of a file omp was still reading could say "File not found"
+- Usage limits could stay on the previous account after you switched accounts
 
 #### Remote
 
-- Over a slow or dropped remote connection, a restarted terminal could show its old scrollback, or a chat could go blank
+- Slow or dropped connections could blank a chat or bring back a terminal's old scrollback
 - Linux hosts: one program running out of memory could drop every connection (existing hosts need `OOMPolicy=continue` in `tern-remote.service`)
+- Logging in to a host could ask the wrong hardware key to sign, ignoring `IdentitiesOnly` in `~/.ssh/config`
+- A key that didn't sign in time, such as an untouched hardware key, was reported as the host not answering
 
 #### Tabs
 
-- While you dragged a side tab, the long titles of the others spilled over the terminal
+- Long tab titles spilled over the terminal while you dragged a side tab
 
 #### Browser blocks
 
-- Browser blocks on a remote Windows computer showed a whole path as their profile's name and listed their repository twice in the profile menu
+- The profile menu showed full paths and duplicate repositories on remote Windows computers
 
 #### Plugins
 
-- SDKs: Python and TypeScript missed keypad Enter, TypeScript lost the Meta modifier, and Go misread Backspace and some of F13-F20
+- SDKs: several keys and modifiers were missed or misread, including keypad Enter, Backspace, F3, F13-F20 and Alt+Escape
 - The TypeScript SDK's list of known terminal features omitted image annotation
-- SDKs: modified symbols such as Powerline glyphs were missed, and Alt+Escape was lost before a cut-off key sequence
-- TypeScript SDK: cursor position replies were taken for F3; Go SDK: F3 with a modifier was missed in tmux
+- Language server queries could occasionally fail although the server had answered
 
 #### macOS
 
-- Tern could stay frozen after the display slept and woke until it was restarted
-- Clicking the Tern icon could fail to open a window after starting or restarting Tern from the command line
+- Tern could stay frozen after the display slept and woke
+- Clicking the Tern icon could fail to open a window after starting Tern from the command line
 - Tern could crash soon after its first launch on M4 Macs running macOS 15.2
-- Tern could use gigabytes of memory and slow down after a browser block kept playing in a window you could not see
+- Browser blocks playing in a hidden window could use gigabytes of memory
 
 #### Windows
 
-- Codex CLI and other programs that detect the terminal from its environment did not show images in WSL panes
-- `ssh` from nushell could end with "missing or unsuitable terminal: xterm-kitty", such as when it starts tmux
+- Codex CLI and some other programs did not show images in WSL panes
+- `ssh` from nushell could fail with "missing or unsuitable terminal: xterm-kitty"
 
 #### Linux
 
-- On Wayland, a file opened with `tern open` from a file manager or another program left the Tern window behind it
-- On NixOS, a tab with a CPU or memory limit could fail to open, saying `systemctl` isn't installed
-- On WSLg, the mouse wheel scrolled too slowly and without smoothing
-- On Wayland, a screen block could ask for permission to share the screen again after an update
+- Wayland: files opened with `tern open` could leave the Tern window in the background
+- Wayland: screen blocks could ask for permission to share the screen again after an update
+- NixOS: tabs with a CPU or memory limit could fail to open
+- WSLg: the mouse wheel scrolled too slowly
 
 #### iOS & Android
 
-- In Add host, the device's SSH public key could run off the right edge of the screen
-- The file toolbar blocked taps on a video's playback controls on phones; Info is now in the top right corner
-- Videos could go silent after seeking or restarting playback on some Android phones
-- On Android, some H.264 videos could fail to play, show blank previews or report an unsupported format error
-- Push notifications and Live Activity updates could stop until Tern restarted after a rate limit
+- The file toolbar blocked taps on a video's playback controls on phones
+- Videos could go silent after seeking or restarting on some Android phones
+- The SSH public key in Add host could run off the screen
 
 ## 1.0.3
 

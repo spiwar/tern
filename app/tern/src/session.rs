@@ -981,7 +981,9 @@ impl Session {
 	/// runs it, its screen still to come, is no such pane: starting it would
 	/// end its program there. It waits for its screen
 	/// ([`Session::restore_screens`]), or starts here should the daemon
-	/// say it runs it no more ([`Session::start_gone`]).
+	/// say it runs it no more ([`Session::start_gone`]). So does one whose
+	/// daemon went away and is being redialled ([`Session::redialling`]): it
+	/// may run there still. It shows the loss meanwhile, and ↵ starts it here.
 	fn start_waiting(&mut self) {
 		let waiting: Vec<u64> = self
 			.panes
@@ -992,6 +994,13 @@ impl Session {
 		for id in waiting {
 			if self.screen_due(id) {
 				self.attached.deferred.insert(id);
+			} else if self.redialling(id) {
+				self.attached.deferred.insert(id);
+				if let Some(pane) = self.pane_mut(id) {
+					pane.error = Some(
+						stencil_i18n::tr!("cli.session_attach.the_session_daemon_stopped").into_owned(),
+					);
+				}
 			} else {
 				self.start(id);
 			}

@@ -517,8 +517,9 @@ fn wake_on_type(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMode
 
 /// Notifications: which agent events post a system notification while Tern
 /// is not the active app ([`crate::view::notices`]), and outside the phone
-/// shell whether an agent waiting on you comes to the middle of the window
-/// ([`crate::view::summon`]).
+/// shell whether macOS shows a Dock badge, whether they play a sound while
+/// Tern is active, and whether an agent waiting on you comes to the middle
+/// of the window ([`crate::view::summon`]).
 fn notifications(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.agents.notifications"));
 	switch(
@@ -553,6 +554,31 @@ fn notifications(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMod
 		|s| s.agents.notify_turn_finished,
 		|s, v| s.agents.notify_turn_finished = v,
 	);
+	if cfg!(target_os = "macos") && !model.phone {
+		switch(
+			doc,
+			prefs,
+			model,
+			sec,
+			&stencil_i18n::tr!("prefs.agents.dock_badge"),
+			&stencil_i18n::tr!("prefs.agents.dock_badge_detail"),
+			|s| s.agents.dock_badge,
+			|s, v| s.agents.dock_badge = v,
+		);
+	}
+	// A phone in front calls with haptics (`crate::view::banners`).
+	if !model.phone {
+		switch(
+			doc,
+			prefs,
+			model,
+			sec,
+			&stencil_i18n::tr!("prefs.agents.sound_in_front"),
+			&stencil_i18n::tr!("prefs.agents.sound_in_front_detail"),
+			|s| s.agents.sound_in_front,
+			|s, v| s.agents.sound_in_front = v,
+		);
+	}
 	#[cfg(native)]
 	if model.push_live_offered {
 		switch(

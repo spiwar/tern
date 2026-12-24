@@ -1125,3 +1125,61 @@ fn unpin(app: &mut Tern, item: &Item) -> Vec<(String, String)> {
 	}
 	pins
 }
+
+#[cfg(all(test, native))]
+mod tests {
+	use std::path::PathBuf;
+
+	use super::*;
+	use crate::{session::Session, settings::Settings, view::prefs};
+
+	/// A host's page with a name and address that have no place to break
+	/// stays inside a phone's width, its actions stacked full-width rows. No
+	/// bottom sheet opened before it: the page brings the rows' styles itself.
+	#[test]
+	fn a_phone_host_page_wraps_a_long_address_and_stacks_its_actions() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(390.0, 844.0, 3.0);
+		crate::view::phone::Script::Phone(None)
+			.run(&mut app)
+			.expect("the phone shell");
+		let id = app
+			.session
+			.stage_host(&format!("tester@{}.ts.net", "m".repeat(60)))
+			.expect("host");
+		app.session.set_host_state(id, HostState::Connected);
+		prefs::open(&mut app, Some(prefs::Page::Hosts));
+		app.render();
+		prefs::push_host(&mut app.ui, app.prefs.kit, id);
+		app.drain_deferred();
+		app.render();
+		app.ui.update(1000.0);
+		app.ui.update(2000.0);
+
+		let rects = |app: &mut Tern, selector: &str| {
+			let nodes = app.ui.query_all(selector).expect("selector");
+			nodes
+				.into_iter()
+				.map(|node| app.ui.rect(node).raw())
+				.collect::<Vec<_>>()
+		};
+		let card = rects(&mut app, ".tn-hp-card")[0];
+		let address = rects(&mut app, ".tn-hp-meta")[0];
+		assert!(
+			address.max().x <= card.max().x && address.max().y <= card.max().y,
+			"the address {address:?} stays in its card {card:?}"
+		);
+
+		let headings = rects(&mut app, ".pf-doc .pf-sec-t:not(:empty)");
+		let [connection, name] = [headings[0], *headings.last().expect("the name's heading")];
+		assert!(name.h > connection.h, "the name {name:?} wraps under {connection:?}");
+
+		let rows = rects(&mut app, ".pf-doc .ps-row");
+		assert!(rows.len() >= 7, "every action shows: {rows:?}");
+		assert!(rows.iter().all(|row| row.w >= card.w - 1.0), "full-width rows: {rows:?}");
+		assert!(
+			rows.array_windows().all(|[a, b]| b.y >= a.max().y - 0.5),
+			"rows stack without overlap: {rows:?}"
+		);
+	}
+}

@@ -2098,7 +2098,7 @@ nb = "Klokkeslettet, oppdatert hvert sekund."
 nl = "De huidige tijd, elke seconde bijgewerkt."
 pl = "Godzina, aktualizowana co sekundę."
 pt-BR = "O horário atual, atualizado a cada segundo."
-pt-PT = "A hora atual, atualizado a cada segundo."
+pt-PT = "A hora atual, atualizada a cada segundo."
 ro = "Ora curentă, actualizată în fiecare secundă."
 ru = "Текущее время, обновляется каждую секунду."
 si = "වත්මන් වේලාව, තත්පරයකට වරක් යාවත්කාලීන වේ."
@@ -2430,7 +2430,7 @@ zh-Hant = "user@host；大多數樣式僅在以 root 身份、透過 SSH 或在 
 
 [core.vi_mode]
 en = "Vi mode"
-ar = "تعيين مفاتيح vi في zsh (إدراج، عادي، مرئي)؛ لا يظهر في الصدف الأخرى."
+ar = "وضع Vi"
 bg = "Режим Vi"
 bn = "Vi মোড"
 cs = "Režim vi"

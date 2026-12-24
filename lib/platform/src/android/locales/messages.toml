@@ -541,7 +541,7 @@ zh-Hant = "此版本未提供推播服務"
 [push_failed]
 en = "the push service failed: {error}"
 ar = "حدث خطأ في خدمة الإشعارات الفورية: {error}"
-bg = "грешка в услугата за насочени известия: {error}"
+bg = "услугата за push известия е неуспешна: {error}"
 bn = "পুশ পরিষেবায় ত্রুটি হয়েছে: {error}"
 cs = "chyba služby push oznámení: {error}"
 da = "fejl i push-tjenesten: {error}"

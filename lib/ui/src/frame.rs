@@ -26,8 +26,10 @@ pub struct Preferences {
 }
 
 /// Post-layout fit rounds per frame at most while staged measurements,
-/// virtual row windows and host fits converge ([`finish_layout_with`]).
-const FINISH_ROUNDS: u32 = 8;
+/// virtual row windows and host fits converge ([`finish_layout_with`]). A
+/// frame that runs out paints a layout still moving, which shows as a flash:
+/// a long wrapped list resized to another width takes up to 13.
+const FINISH_ROUNDS: u32 = 16;
 
 /// Finishes a host's open layout batch and refits committed measurements.
 ///
@@ -36,8 +38,8 @@ const FINISH_ROUNDS: u32 = 8;
 /// registered before it ([`Document::after_layout`]) and delivers the actions
 /// they emitted, then runs `fit`, then commits the batch; it ends once
 /// layout, virtual row demand and observed sizes have settled. An oscillating
-/// fit yields after eight rounds and requests another frame. Returns whether
-/// any size observer ran.
+/// fit yields after [`FINISH_ROUNDS`] and requests another frame. Returns
+/// whether any size observer ran.
 ///
 /// # Panics
 /// Panics when the host has not called [`Document::begin_layout_batch`].

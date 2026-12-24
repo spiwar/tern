@@ -1589,8 +1589,24 @@ fn canvas(code: &str) -> (Tern, u64) {
 		.find(|p| p.plugin.as_ref().is_some_and(|p| p.kind == CANVAS))
 		.expect("Lua opened a native canvas")
 		.id;
-	app.poll();
-	app.poll();
+	// The call answers once the canvas is queued; its worker draws it after.
+	let drawn = |app: &Tern| {
+		let term = app.session.pane(pane).and_then(|p| p.term.as_ref());
+		term.is_some_and(|term| {
+			term.screen().surfaces().iter().any(|sf| {
+				sf.role() == Some("plugin.tern.canvas")
+					&& sf
+						.doc()
+						.get("main")
+						.is_some_and(|main| main.children().len() > 1)
+			})
+		})
+	};
+	while !drawn(&app) {
+		assert!(std::time::Instant::now() < deadline, "the canvas is drawn");
+		app.poll();
+		std::thread::sleep(std::time::Duration::from_millis(1));
+	}
 	app.render();
 	app.ui.update(0.0);
 	fit(&mut app);

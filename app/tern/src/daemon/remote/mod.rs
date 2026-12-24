@@ -179,7 +179,7 @@
 //! - **The client** proves who it is one of two ways
 //!   ([`proof::ssh`](stencil_net::proof::ssh)):
 //!   - an SSH key, from `ssh-agent` or a key file (honoring the host's
-//!     `IdentityAgent` and `IdentityFile` in `~/.ssh/config`,
+//!     `IdentityAgent`, `IdentityFile` and `IdentitiesOnly` in `~/.ssh/config`,
 //!     [`ssh_config`](stencil_net::proof::ssh_config)), signing a challenge
 //!     that includes the TLS exporter of this very connection (SSHSIG,
 //!     namespace `tern-auth@stencil.so`); the key must be listed in the target

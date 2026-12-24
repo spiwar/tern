@@ -1,6 +1,6 @@
 {
    "name": "@stencil-hq/tern",
-   "version": "1.0.3",
+   "version": "1.0.4",
    "description": "Talk to Tern over the Tern Surface Protocol: typed nodes and TSX, diffing, flow control, events, and a plain-text fallback.",
    "license": "MIT",
    "repository": {

@@ -660,8 +660,10 @@ mod tests {
 	fn a_pipeline_built_while_the_archive_is_written_never_waits_for_it() {
 		autoreleasepool(|_| {
 			let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
-			let dir =
-				std::env::temp_dir().join(format!("stencil-metal-archive-busy-{}", std::process::id()));
+			// The crash mark goes beside the store: in a folder of its own, one
+			// left by this process exiting mid-write reaches no later run.
+			let root = tempfile::tempdir().unwrap();
+			let dir = root.path().join("1.0.0");
 			let archive = Archive::open_in(&device, MTLLanguageVersion::Version2_1, &dir)
 				.expect("Metal makes binary archives");
 			let (sent, built) = flume::bounded(1);
@@ -681,7 +683,6 @@ mod tests {
 			});
 			assert_eq!(archive.hits.load(Ordering::Relaxed), 0);
 			assert_eq!(archive.missed.load(Ordering::Relaxed), 1, "compiled directly, queued to add");
-			let _ = std::fs::remove_dir_all(&dir);
 		});
 	}
 

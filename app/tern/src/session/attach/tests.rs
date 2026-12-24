@@ -1223,6 +1223,131 @@ fn a_restart_launch_restores_window_geometry_before_starting_programs() {
 	s.close_window();
 }
 
+/// The remote service upgrades the daemon in place while a window launches:
+/// the panes the daemon runs on wait for the redial instead of starting
+/// again in the window, which would hide the live ones (#577).
+#[cfg(all(desktop, unix))]
+#[test]
+fn a_launch_does_not_restart_panes_while_redialling_its_daemon() {
+	use crate::daemon::wire::ClientKind;
+	let dir = tempfile::tempdir().expect("tmp");
+	let mut previous = attached(dir.path());
+	let pane = previous.focus_id().expect("pane to restore");
+	previous.set_wake(Wake::Noop);
+	let deadline = Instant::now() + Duration::from_secs(5);
+	let child = loop {
+		previous.poll();
+		if let Some(pid) = previous
+			.pane(pane)
+			.and_then(|p| previous.local_child_pid(p))
+		{
+			break pid;
+		}
+		assert!(Instant::now() < deadline, "the original shell reports its pid");
+		thread::sleep(Duration::from_millis(5));
+	};
+	previous.leave_daemon();
+
+	let socket = crate::daemon::private_socket(dir.path());
+	// A detach is asynchronous: until the old connection is gone, the
+	// structure it last published may not have reached the daemon, which
+	// would then have nothing to restore.
+	let connect = || {
+		let (probe, _) =
+			Client::connect_as(&socket, ClientKind::Cli, "").expect("daemon answers the probe");
+		let deadline = Instant::now() + Duration::from_secs(5);
+		while probe
+			.inspect()
+			.expect("inspect")
+			.clients
+			.iter()
+			.any(|c| c.kind == ClientKind::Window && c.window.as_deref() == Some("2"))
+		{
+			assert!(Instant::now() < deadline, "the old connection is gone");
+			thread::sleep(Duration::from_millis(5));
+		}
+		probe.detach();
+		Client::connect_window(&socket, "2", Attach::Restore).expect("daemon answers")
+	};
+	let (client, welcome) = connect();
+	let mut s = Session::new(previous.settings.clone(), dir.path().to_owned(), true);
+	s.attach(client.clone(), welcome);
+	assert_eq!(s.focus_id(), Some(pane));
+	s.new_tab_in(dir.path().to_owned());
+	let fresh = s.focus_id().expect("a tab that never started");
+	s.publish();
+	client.inspect().expect("the daemon kept the layout");
+
+	// Stage the ordinary redial before the first frame, controlling when
+	// its welcome arrives without racing a worker or using the user's socket.
+	client.detach();
+	s.host_mut(LOCAL).unwrap().link.lose(false);
+	s.drop_terminals(LOCAL, "Disconnected");
+	let (welcome, rx) = flume::bounded(1);
+	s.attached.redial = Some(Redial { rx, closed: Default::default(), awaited: false });
+	s.set_wake(Wake::Noop);
+	for id in [pane, fresh] {
+		let p = s.pane(id).expect("pane stays in the window");
+		assert_eq!(
+			p.term.as_ref().and_then(stencil_term::Terminal::child_pid),
+			None,
+			"pane {id} must not start a child of the window during redial"
+		);
+	}
+
+	let (client, attached) = connect();
+	welcome
+		.send((client.clone(), attached))
+		.expect("redial is pending");
+	assert!(s.poll_redial());
+	let deadline = Instant::now() + Duration::from_secs(5);
+	loop {
+		s.poll();
+		if s.pane(pane).and_then(|p| s.local_child_pid(p)) == Some(child)
+			&& client.local_child_pid(native(fresh)).is_some()
+		{
+			break;
+		}
+		assert!(
+			Instant::now() < deadline,
+			"the original shell reattaches and only the fresh tab starts"
+		);
+		thread::sleep(Duration::from_millis(5));
+	}
+	s.close_window();
+}
+
+/// A daemon that never comes back leaves no pane stuck: ↵ starts one that
+/// waited for the redial in the window.
+#[cfg(all(desktop, unix))]
+#[test]
+fn a_pane_waiting_for_a_redial_starts_here_when_asked() {
+	let settings = crate::settings::Settings {
+		shell: String::from("/bin/sh"),
+		..crate::settings::Settings::default()
+	};
+	let mut s = Session::new(settings, std::env::temp_dir(), true);
+	let pane = s.focus_id().expect("the first tab's pane");
+	let (_welcome, rx) = flume::bounded(1);
+	s.attached.redial = Some(Redial { rx, closed: Default::default(), awaited: false });
+	s.set_wake(Wake::Noop);
+	assert!(
+		s.pane(pane)
+			.is_some_and(|p| p.term.is_none() && p.error.is_some()),
+		"it waits and says why"
+	);
+	s.retry(pane);
+	let p = s.pane(pane).expect("the pane stays");
+	assert!(p.error.is_none());
+	assert!(
+		p.term
+			.as_ref()
+			.and_then(stencil_term::Terminal::child_pid)
+			.is_some(),
+		"it runs in the window"
+	);
+}
+
 /// Hold the hello until after Lost. The old window must still be able to
 /// poll, and no competing redial or second restart may take its key.
 #[test]

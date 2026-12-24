@@ -166,8 +166,12 @@
 		}
 
 		/* ---------- a host's page */
-		.pf-sec-t:empty {
-			display: none;
+		.pf-sec-t {
+			/* the actions' heading is the host's name: one long word wraps */
+			overflow-wrap: anywhere;
+			&:empty {
+				display: none;
+			}
 		}
 		.tn-hp-card {
 			flex-direction: column;
@@ -201,7 +205,10 @@
 			gap: 8px;
 			font: var(--tp-meta, 13px) / 18px var(--sans);
 			color: var(--t3);
+			/* an address (an endpoint id's 64 digits) may have no place to break */
+			overflow-wrap: anywhere;
 			.ico {
+				flex: none;
 				width: 14px;
 				height: 14px;
 			}

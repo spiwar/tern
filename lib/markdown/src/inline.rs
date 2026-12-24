@@ -1383,6 +1383,9 @@ impl<'s, 'a> Scanner<'s, 'a> {
 	/// A bare file location (`src/foo.ts:42`, [`location`]) at `pos`, between
 	/// its boundaries: an in-app link to it (text inside another link).
 	fn bare_location(&mut self, pos: usize) -> Option<usize> {
+		if self.opts.skip_bare_locations {
+			return None;
+		}
 		let (loc, end) = location::bare(self.s, pos)?;
 		let text = self.content.cow(pos..end);
 		let href = Cow::Owned(loc.href(self.s));

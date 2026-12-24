@@ -9,14 +9,17 @@
 //! - an item whose content changes (a new `stamp`) keeps its last measurement
 //!   as its extent until it is laid out again;
 //! - a new layout constraint (a width or font change, [`Extents::invalidate`])
-//!   leaves every measurement standing, as an inexact one;
+//!   leaves every measurement standing, as an inexact one that moves with the
+//!   item's estimate ([`Extents::set_estimate`]);
 //! - items reordered, inserted or removed around it keep theirs by key;
 //! - an element remounted inside a virtualized item takes ownership of its
 //!   nested list's existing model again (`crate::memo`).
 //!
-//! So an extent only ever moves from one laid-out height to another, never
-//! back to an estimate, and windows picked by it do not depend on how
-//! often their items were mounted. [`Extents::exact`] tells whether an
+//! So an extent never goes back to a bare estimate, and windows picked by it
+//! do not depend on how often their items were mounted. Were it to stand
+//! as it is at a new width, a list wrapped at 20 columns would count as
+//! several times too tall at 90, and the window over it take many layouts to
+//! find what the clip shows. [`Extents::exact`] tells whether an
 //! item's extent was laid out under the current content and constraint.
 //!
 //! An item the host already knows lays out without a box (a folded block)
@@ -57,36 +60,70 @@ use stencil_math::FiniteF32;
 /// One item's laid-out extent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Measure {
+	/// Its extent (px): [`Self::taken`], or what became of it at another
+	/// constraint ([`Self::moved`]).
+	px:       f32,
 	/// Its extent (px), as [`Extents::record`] took it.
-	px:    f32,
+	taken:    f32,
 	/// The part of `px` after its box (its bottom margin and gap).
-	after: f32,
+	after:    f32,
 	/// The [`Extents::epoch`] it was taken in; 0: under an unrelated
 	/// constraint.
-	epoch: u32,
+	epoch:    u32,
 	/// The item's content stamp it was taken at.
-	stamp: u64,
+	stamp:    u64,
 	/// It was laid out with a box: one without (`display: none`) takes no
 	/// room, nor the gap after it ([`Extents::record_none`]).
-	boxed: bool,
+	boxed:    bool,
+	/// The item's estimate when it was taken, for the same content; `None`
+	/// when it had none.
+	estimate: Option<f32>,
+}
+
+impl Measure {
+	/// The measurement as it stands once the item's estimate is `estimate`:
+	/// its box moves with the estimate, by as many px or as large a part of
+	/// itself, whichever leaves it smaller (rounding to whole rows makes
+	/// either overshoot, and a window mounts too few items over extents too
+	/// large, but only spares over ones too small). Always from what was
+	/// taken, so passing widths don't add up. `None` when it has nothing to
+	/// move by or stays.
+	fn moved(self, estimate: f32) -> Option<Self> {
+		let was = self.estimate.filter(|_| estimate > 0.0)?;
+		let own = self.taken - self.after;
+		if own <= 0.0 {
+			return None;
+		}
+		let scaled = own * (estimate / was);
+		let shifted = own + (estimate - was);
+		let box_px = if shifted > 0.0 {
+			scaled.min(shifted)
+		} else {
+			scaled
+		};
+		let px = box_px + self.after;
+		(px != self.px).then_some(Self { px, ..self })
+	}
 }
 
 /// One item of an [`Extents`].
 #[derive(Clone, Debug)]
 struct Item<K> {
-	key:      K,
+	key:       K,
 	/// Never reused while the [`Extents`] lives: identifies the item to
 	/// hosts holding a position on it ([`Extents::serial`]).
-	serial:   u64,
+	serial:    u64,
 	/// Its content stamp ([`Extents::sync`]).
-	stamp:    u64,
+	stamp:     u64,
 	/// What stands in for it until it is laid out.
-	estimate: f32,
+	estimate:  f32,
+	/// The content stamp `estimate` was given for.
+	estimated: u64,
 	/// Until laid out it stands in as laid out without a box, `estimate`
 	/// kept for when it shows ([`Extents::set_boxless`]).
-	boxless:  bool,
+	boxless:   bool,
 	/// Its last laid-out extent.
-	measure:  Option<Measure>,
+	measure:   Option<Measure>,
 }
 
 /// An estimate as it stands in for an item: finite ([`FiniteF32`] rejects
@@ -399,6 +436,7 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 						&& let Some(px) = admit(estimate(index, &key))
 					{
 						item.estimate = px;
+						item.estimated = stamp;
 					}
 					changed = true;
 				}
@@ -408,6 +446,7 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 				self.serial += 1;
 				Item {
 					estimate: admit(estimate(index, &key)).unwrap_or(0.0),
+					estimated: stamp,
 					boxless: false,
 					key,
 					serial: self.serial,
@@ -494,6 +533,7 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 				&& let Some(px) = admit(estimate())
 			{
 				item.estimate = px;
+				item.estimated = stamp;
 			}
 		});
 		self.revision += 1;
@@ -501,8 +541,10 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 	}
 
 	/// Replaces item `key`'s estimate, which stands in for it until it is
-	/// measured; true when its extent changed. A non-finite estimate is
-	/// rejected (false, nothing changes); a negative one counts as zero.
+	/// measured; true when its extent changed. A measurement taken under
+	/// another constraint moves with the estimate since. A
+	/// non-finite estimate is rejected (false, nothing changes); a negative
+	/// one counts as zero.
 	pub fn set_estimate<Q>(&mut self, key: &Q, px: f32) -> bool
 	where
 		K: Borrow<Q>,
@@ -519,20 +561,30 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 		let Some(px) = admit(px) else {
 			return false;
 		};
-		let Some(item) = self.items.get(index) else {
+		let epoch = self.epoch;
+		let Some(item) = self.items.get_mut(index) else {
 			return false;
 		};
-		if (item.estimate - px).abs() <= f32::EPSILON {
+		item.estimated = item.stamp;
+		let moved = item
+			.measure
+			.filter(|m| m.epoch != epoch)
+			.and_then(|m| m.moved(px));
+		if (item.estimate - px).abs() <= f32::EPSILON && moved.is_none() {
 			return false;
 		}
-		// A boxless or measured item keeps its extent: the estimate waits.
-		let shown = item.measure.is_none() && !item.boxless;
-		if item.measure.is_none() {
-			self.update(index, |item| item.estimate = px);
+		let before = item.extent();
+		// A boxless item, or one measured under this constraint, keeps its
+		// extent: the estimate waits.
+		if item.measure.is_none() || moved.is_some() {
+			self.update(index, |item| {
+				item.estimate = px;
+				item.measure = moved;
+			});
 		} else {
-			self.items[index].estimate = px;
+			item.estimate = px;
 		}
-		shown
+		self.items[index].extent() != before
 	}
 
 	/// Has item `key` stand in, until it is laid out, as laid out without a
@@ -592,7 +644,9 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 		};
 		let px = px.max(-self.gap);
 		let moved = (item.extent() - px).abs() >= 0.5;
-		let measure = Measure { px, after, epoch, stamp: item.stamp, boxed: true };
+		let estimate = (item.estimated == item.stamp && item.estimate > 0.0).then_some(item.estimate);
+		let measure =
+			Measure { px, taken: px, after, epoch, stamp: item.stamp, boxed: true, estimate };
 		self.update(index, |item| item.measure = Some(measure));
 		moved
 	}
@@ -611,7 +665,15 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 		let epoch = self.epoch;
 		let item = &self.items[i];
 		let moved = item.extent() >= 0.5 || (item.takes_room() && self.gap > 0.0);
-		let measure = Measure { px: 0.0, after: 0.0, epoch, stamp: item.stamp, boxed: false };
+		let measure = Measure {
+			px: 0.0,
+			taken: 0.0,
+			after: 0.0,
+			epoch,
+			stamp: item.stamp,
+			boxed: false,
+			estimate: None,
+		};
 		self.update(i, |item| item.measure = Some(measure));
 		moved
 	}
@@ -875,6 +937,47 @@ mod tests {
 	}
 
 	#[test]
+	fn a_stale_measurement_moves_with_its_estimate() {
+		let mut list = list(3);
+		list.constrain(200.0, 17.0);
+		// Wrapped at 200 px: 12 px after its box, and 10 px more than estimated.
+		list.set_estimate(&0, 120.0);
+		list.record(&0, 142.0, 12.0);
+		list.record(&1, 20.0, 0.0);
+		// Its content changed after its estimate was given.
+		list.restamp(&2, 1, || 0.0);
+		list.record(&2, 400.0, 0.0);
+		assert_eq!(list.total(), 562.0);
+
+		for _ in 0..3 {
+			list.constrain(800.0, 17.0);
+			assert!(list.set_estimate(&0, 30.0), "a quarter of the rows");
+			assert_eq!(list.extent(0), 44.5, "a quarter of its box, less than 90 px off it");
+			assert!(!list.exact(0));
+			assert!(!list.set_estimate(&1, 10.0), "a line estimated alike stays");
+			assert!(!list.set_estimate(&2, 30.0), "nothing to move it by");
+			assert_eq!(list.extent(2), 400.0);
+			assert_eq!(list.total(), 464.5);
+
+			// Two rows estimated as one: five more estimated ones make six, not
+			// ten.
+			list.constrain(40.0, 17.0);
+			assert!(list.set_estimate(&1, 50.0));
+			assert_eq!(list.extent(1), 60.0);
+
+			// Back at the first width without a layout between: what it was.
+			list.constrain(200.0, 17.0);
+			assert!(list.set_estimate(&0, 120.0));
+			assert!(list.set_estimate(&1, 10.0));
+			assert_eq!((list.extent(0), list.extent(1)), (142.0, 20.0));
+		}
+		// Laid out, only another layout changes it.
+		list.record(&0, 150.0, 12.0);
+		assert!(!list.set_estimate(&0, 60.0));
+		assert_eq!(list.extent(0), 150.0);
+	}
+
+	#[test]
 	fn a_boxless_item_takes_no_room_nor_gap_until_it_shows_or_is_laid_out() {
 		let mut list = list(3);
 		list.set_gap(2.0);
@@ -989,7 +1092,7 @@ mod tests {
 		new.resume(old);
 		assert_eq!(new.index(&0), None);
 		assert_eq!(new.serial(1), serial);
-		assert_eq!(new.extent(1), 60.0);
+		assert_eq!(new.extent(1), 42.0, "its stale size follows its estimate");
 		assert!(!new.exact(1), "equal bounds do not erase constraint provenance");
 		assert_eq!(new.extent(2), 7.0);
 		assert!(new.serial(2) > serial);

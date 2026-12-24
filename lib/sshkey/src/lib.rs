@@ -332,6 +332,16 @@ impl PublicKey {
 		Ok(key)
 	}
 
+	/// The public half of the OpenSSH private key in `pem`, readable without
+	/// the passphrase of an encrypted one (its comment is not, and left out).
+	///
+	/// # Errors
+	/// [`Error::Malformed`] when `pem` is not one.
+	pub fn from_private(pem: &str) -> Result<Self> {
+		let raw = unarmor(PRIVATE_LABEL, pem)?;
+		private_header(&mut Reader::new(&raw)).map(|(_, public)| public)
+	}
+
 	/// The key as an OpenSSH public key line (an `authorized_keys` entry).
 	pub fn to_openssh(&self) -> String {
 		let base64 = STANDARD.encode(&self.blob);
@@ -617,17 +627,10 @@ impl PrivateKey {
 	pub fn from_openssh(pem: &str) -> Result<Self> {
 		let raw = unarmor(PRIVATE_LABEL, pem)?;
 		let mut r = Reader::new(&raw);
-		if r.take(MAGIC.len())? != MAGIC {
-			return Err(Error::Malformed);
-		}
-		let (cipher, _kdf, _kdf_options) = (r.string()?, r.string()?, r.string()?);
+		let (cipher, public) = private_header(&mut r)?;
 		if cipher != b"none" {
 			return Err(Error::Encrypted);
 		}
-		if r.u32()? != 1 {
-			return Err(Error::Malformed);
-		}
-		let public = PublicKey::from_blob(r.string()?)?;
 		let section = r.string()?;
 		r.end()?;
 		let mut p = Reader::new(section);
@@ -968,6 +971,19 @@ fn unarmor(label: &str, text: &str) -> Result<Vec<u8>> {
 		.ok_or(Error::Malformed)?
 		.0;
 	decode_forgiving(body.as_bytes()).map_err(|_| Error::Malformed)
+}
+
+/// Reads an OpenSSH private key up to its private section: the cipher that
+/// section is in (`none`: in the clear) and the public half.
+fn private_header<'a>(r: &mut Reader<'a>) -> Result<(&'a [u8], PublicKey)> {
+	if r.take(MAGIC.len())? != MAGIC {
+		return Err(Error::Malformed);
+	}
+	let (cipher, _kdf, _kdf_options) = (r.string()?, r.string()?, r.string()?);
+	if r.u32()? != 1 {
+		return Err(Error::Malformed);
+	}
+	Ok((cipher, PublicKey::from_blob(r.string()?)?))
 }
 
 /// Appends an SSH string (big-endian `u32` length, then the bytes).

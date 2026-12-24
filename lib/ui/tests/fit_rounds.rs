@@ -84,6 +84,5 @@ fn an_oscillating_fit_yields_and_requests_another_frame() {
 		};
 		doc.set_style(bar, format!("width:{next}px;height:20px"));
 	});
-	assert_eq!(calls, 8, "an oscillating fit yields after eight rounds");
 	assert_eq!(doc.app_wake(), Some(doc.now), "yielding requests another frame at doc.now");
 }

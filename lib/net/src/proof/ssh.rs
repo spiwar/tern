@@ -27,7 +27,7 @@ use stencil_sshkey::{self as sshkey, Key, PrivateKey, PublicKey, Sshsig};
 #[cfg(feature = "server")]
 use stencil_sshkey::{AuthorizedKey, SkRequirement};
 
-use super::{ProofDomain, agent};
+use super::{ProofDomain, agent, ssh_config::HostConfig};
 
 /// `authorized_keys` options that restrict nothing a proof grants.
 ///
@@ -87,9 +87,11 @@ pub fn principal(key: &PublicKey) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeySource {
 	/// Every key `ssh-agent` holds, then `ssh_config`'s `IdentityFile`s, then
-	/// the default key files.
+	/// the default key files; under `IdentitiesOnly`, only the keys of those
+	/// files.
 	Auto,
-	/// Only `ssh-agent`.
+	/// Only `ssh-agent` (under `IdentitiesOnly`, only its keys that
+	/// `ssh_config` names).
 	Agent,
 	/// Only this unencrypted key file.
 	File(std::path::PathBuf),
@@ -193,22 +195,51 @@ pub struct Skipped {
 	pub reason: String,
 }
 
-/// The keys `source` offers ([`inventory`]), the skipped ones logged.
-///
-/// # Errors
-/// As [`inventory`].
-pub fn credentials(
-	source: &KeySource,
-	agent: Option<&Path>,
-	identity_files: &[PathBuf],
-	home: &Path,
-	preferred: Vec<PrivateKey>,
-) -> io::Result<Vec<Credential>> {
-	let (keys, skipped) = inventory(source, agent, identity_files, home, preferred)?;
-	for Skipped { key, reason } in &skipped {
-		tracing::debug!(key = %key, reason = %reason, "key not offered");
+/// The key files tried whatever `ssh_config` says, in `~/.ssh`.
+const DEFAULT_FILES: [&str; 3] = ["id_ed25519", "id_ecdsa", "id_rsa"];
+/// The default key files of security keys. Only the agent signs with those,
+/// so they are read just to tell which of its keys `IdentitiesOnly` lets in.
+const DEFAULT_SK_FILES: [&str; 2] = ["id_ed25519_sk", "id_ecdsa_sk"];
+
+/// The key files to try for a host `config`ured as it is, each once: its
+/// `IdentityFile`s, then the default ones in `home`'s `.ssh`, which
+/// `IdentitiesOnly` keeps out when it has any of its own (as `ssh` does).
+fn key_files(config: &HostConfig, home: &Path) -> Vec<PathBuf> {
+	let only = config.identities_only == Some(true);
+	let sk = DEFAULT_SK_FILES.iter().filter(|_| only);
+	let defaults = DEFAULT_FILES
+		.iter()
+		.chain(sk)
+		.filter(|_| !only || config.identity_files.is_empty())
+		.map(|name| home.join(".ssh").join(name));
+	let mut files: Vec<PathBuf> = Vec::new();
+	for path in config.identity_files.iter().cloned().chain(defaults) {
+		if !files.contains(&path) {
+			files.push(path);
+		}
 	}
-	Ok(keys)
+	files
+}
+
+/// The public half of the key file at `path`, as `ssh` finds it: in the file
+/// (a private key, encrypted or not, or a public key), else in `path.pub`.
+fn public_half(path: &Path) -> Option<PublicKey> {
+	let in_file = std::fs::read_to_string(path).ok().and_then(|text| {
+		PublicKey::from_private(&text)
+			.ok()
+			.or_else(|| public_line(&text))
+	});
+	in_file.or_else(|| {
+		let text = std::fs::read_to_string(path.with_added_extension("pub")).ok()?;
+		public_line(&text)
+	})
+}
+
+/// The first public key line in `text`.
+fn public_line(text: &str) -> Option<PublicKey> {
+	text
+		.lines()
+		.find_map(|line| PublicKey::from_openssh(line).ok())
 }
 
 /// The keys `source` offers, in order, and those it skips.
@@ -218,13 +249,20 @@ pub fn credentials(
 /// so that they are within the keys a hello may offer however many the
 /// agent holds (other sources leave them out); then agent keys in the
 /// agent's order (from the agent on `agent`: [`agent::socket`]); `Auto`
-/// then tries `identity_files` (the host's `IdentityFile`s, in order)
-/// before the default `id_ed25519`, `id_ecdsa` and `id_rsa` in `home`'s
-/// `.ssh`. Skipped
-/// are keys of an [`unsupported`] kind (certificates, DSA, short RSA), key
-/// files that are encrypted, unreadable or a security key's (those sign
-/// through the agent), and an unreachable agent; missing key files are not
-/// worth a mention.
+/// then tries the host's `IdentityFile`s (`config`), in order, before the
+/// default `id_ed25519`, `id_ecdsa` and `id_rsa` in `home`'s `.ssh`.
+///
+/// Under `config`'s `IdentitiesOnly` the agent's keys are only those whose
+/// public half is in one of these files, in the files' order (the first key
+/// may sign before the host says which it takes), and the default files
+/// count only when the host has no `IdentityFile`. `preferred` keys are not
+/// `ssh`'s to configure and stay.
+///
+/// Skipped are keys of an [`unsupported`] kind (certificates, DSA, short
+/// RSA), key files that are encrypted, unreadable, a public key alone or a
+/// security key's (those sign through the agent), and an unreachable agent;
+/// missing key files are not worth a mention, except an `IdentityFile`
+/// under `IdentitiesOnly`.
 ///
 /// # Errors
 /// When a named key file cannot be used, or `Agent` finds no agent.
@@ -232,12 +270,18 @@ pub fn credentials(
 pub fn inventory(
 	source: &KeySource,
 	agent: Option<&Path>,
-	identity_files: &[PathBuf],
+	config: &HostConfig,
 	home: &Path,
 	preferred: Vec<PrivateKey>,
 ) -> io::Result<(Vec<Credential>, Vec<Skipped>)> {
 	let mut out = Vec::new();
 	let mut skipped = Vec::new();
+	let files = key_files(config, home);
+	// Under `IdentitiesOnly`, each file's public half: the keys let in.
+	let named: Option<Vec<Option<PublicKey>>> = (config.identities_only == Some(true))
+		.then(|| files.iter().map(|path| public_half(path)).collect());
+	// The files whose key the agent holds, by their place in `files`.
+	let mut held = Vec::new();
 	if *source == KeySource::Auto {
 		out.extend(preferred.into_iter().map(Credential::from_key));
 	}
@@ -255,7 +299,20 @@ pub fn inventory(
 		});
 		match socket.and_then(|s| agent::connect(s)?.identities().map(|keys| (s, keys))) {
 			Ok((socket, keys)) => {
+				let mut offered = Vec::new();
 				for (blob, comment) in keys {
+					let is = |key: &Option<PublicKey>| key.as_ref().is_some_and(|k| k.blob() == blob);
+					let place = match &named {
+						None => 0,
+						Some(named) => {
+							let Some(place) = named.iter().position(is) else {
+								tracing::debug!(comment, "agent key kept out by IdentitiesOnly");
+								continue;
+							};
+							held.extend((0..named.len()).filter(|&at| is(&named[at])));
+							place
+						},
+					};
 					let mut public = match PublicKey::from_blob(&blob) {
 						Ok(public) => public,
 						Err(error) => {
@@ -272,12 +329,14 @@ pub fn inventory(
 					public.set_comment(comment);
 					match unsupported(&public) {
 						Some(reason) => skipped.push(Skipped { key: principal(&public), reason }),
-						None => out.push(Credential {
+						None => offered.push((place, Credential {
 							public,
 							signer: Signer::Agent(socket.to_path_buf(), blob),
-						}),
+						})),
 					}
 				}
+				offered.sort_by_key(|(place, _)| *place);
+				out.extend(offered.into_iter().map(|(_, credential)| credential));
 			},
 			Err(error) if *source == KeySource::Agent => return Err(error),
 			Err(error) => {
@@ -286,46 +345,44 @@ pub fn inventory(
 		}
 	}
 	match source {
-		KeySource::File(path) => out.push(key_file(path)?),
+		KeySource::File(path) => out.push(key_file(path).map_err(|reason| {
+			io::Error::other(tr!("paths.error", path = path.display().to_string(), error = reason))
+		})?),
 		KeySource::Auto => {
-			let ssh = home.join(".ssh");
-			let defaults = ["id_ed25519", "id_ecdsa", "id_rsa"].map(|name| ssh.join(name));
-			let mut tried = Vec::new();
-			for path in identity_files.iter().chain(&defaults) {
-				if tried.contains(&path) || !path.exists() {
+			let required = |path| named.is_some() && config.identity_files.contains(path);
+			for (at, path) in files.iter().enumerate() {
+				if held.contains(&at) || !(path.exists() || required(path)) {
 					continue;
 				}
-				tried.push(path);
 				match key_file(path) {
 					Ok(key) => out.push(key),
-					Err(error) => skipped
-						.push(Skipped { key: path.display().to_string(), reason: error.to_string() }),
+					Err(reason) => skipped.push(Skipped { key: path.display().to_string(), reason }),
 				}
 			}
 		},
 		KeySource::Agent => {},
 	}
+	for Skipped { key, reason } in &skipped {
+		tracing::debug!(key = %key, reason = %reason, "key not offered");
+	}
 	Ok((out, skipped))
 }
 
 /// The unencrypted private key at `path` (encrypted keys belong in the
-/// agent: nothing here can ask for a passphrase), if it can sign a proof.
-fn key_file(path: &Path) -> io::Result<Credential> {
-	let failed = |what: String| {
-		io::Error::other(tr!("paths.error", path = path.display().to_string(), error = what))
-	};
-	let text = std::fs::read_to_string(path).map_err(|e| failed(e.to_string()))?;
-	let key = PrivateKey::from_openssh(&text).map_err(|e| {
-		failed(match e {
-			sshkey::Error::Encrypted => tr!("ssh.encrypted", agent = "ssh-agent"),
-			e => e.to_string(),
-		})
+/// agent: nothing here can ask for a passphrase), if it can sign a proof;
+/// else why not.
+fn key_file(path: &Path) -> Result<Credential, String> {
+	let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+	let key = PrivateKey::from_openssh(&text).map_err(|e| match e {
+		sshkey::Error::Encrypted => tr!("ssh.encrypted", agent = "ssh-agent"),
+		_ if public_line(&text).is_some() => tr!("ssh.public_only", agent = "ssh-agent"),
+		e => e.to_string(),
 	})?;
 	if let Some(reason) = unsupported(key.public()) {
-		return Err(failed(reason));
+		return Err(reason);
 	}
 	if matches!(key.public().key(), Key::SkEd25519(..) | Key::SkEcdsaP256(..)) {
-		return Err(failed(tr!("ssh.security_key", agent = "ssh-agent")));
+		return Err(tr!("ssh.security_key", agent = "ssh-agent"));
 	}
 	Ok(Credential::from_key(key))
 }
@@ -704,6 +761,20 @@ mod tests {
 		path
 	}
 
+	/// The keys `source` offers, and those it skips, with no configuration
+	/// and no home.
+	fn offered(
+		source: &KeySource,
+		agent: Option<&Path>,
+	) -> io::Result<(Vec<Credential>, Vec<Skipped>)> {
+		inventory(source, agent, &HostConfig::default(), Path::new(NO_HOME), Vec::new())
+	}
+
+	/// The comments of `keys`, in order.
+	fn comments(keys: &[Credential]) -> Vec<&str> {
+		keys.iter().map(|k| k.public().comment()).collect()
+	}
+
 	/// The entry the `authorized_keys` line in `path.pub` makes.
 	fn authorized(path: &Path) -> Vec<AuthorizedKey> {
 		let pub_path = path.with_added_extension("pub");
@@ -793,8 +864,7 @@ Nob3J0LXA1MjEB
 		for (name, kind, bits) in kinds {
 			let path = keygen(dir.path(), name, kind, bits);
 			let (keys, skipped) =
-				inventory(&KeySource::File(path.clone()), None, &[], Path::new(NO_HOME), Vec::new())
-					.expect("the key file loads");
+				offered(&KeySource::File(path.clone()), None).expect("the key file loads");
 			assert!(skipped.is_empty(), "{skipped:?}");
 			assert_eq!(keys.len(), 1);
 			assert_eq!(keys[0].public().comment(), name);
@@ -803,8 +873,7 @@ Nob3J0LXA1MjEB
 			files.push(path);
 		}
 		let (keys, skipped) =
-			inventory(&KeySource::Agent, Some(&agent.socket), &[], Path::new(NO_HOME), Vec::new())
-				.expect("the agent answers");
+			offered(&KeySource::Agent, Some(&agent.socket)).expect("the agent answers");
 		assert!(skipped.is_empty(), "{skipped:?}");
 		assert_eq!(keys.len(), kinds.len(), "the agent offers every key");
 		for ((key, path), (name, ..)) in keys.iter().zip(&files).zip(kinds) {
@@ -817,6 +886,89 @@ Nob3J0LXA1MjEB
 		let key = key_file(&short).expect("a P-521 key with a short scalar loads");
 		assert_eq!(key.public().comment(), "short-p521");
 		proofs_verify(&key, &[entry(key.public())]);
+	}
+
+	#[test]
+	fn identities_only_offers_just_the_configured_keys_of_the_agent() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let Some(agent) = TestAgent::start(dir.path()) else {
+			eprintln!("no ssh-agent here; skipping");
+			return;
+		};
+		let ssh = dir.path().join(".ssh");
+		std::fs::create_dir(&ssh).expect("mkdir");
+		// The agent's order: a key of no file named below, then two others.
+		let unrelated = keygen(dir.path(), "unrelated", "ed25519", "256");
+		let work = keygen(dir.path(), "work", "ed25519", "256");
+		let personal = keygen(dir.path(), "personal", "ecdsa", "384");
+		for path in [&unrelated, &work, &personal] {
+			agent.add(path);
+		}
+		let absent = keygen(dir.path(), "absent", "ed25519", "256");
+		let default = keygen(&ssh, "id_ed25519", "ed25519", "256");
+		let only = |files: &[PathBuf], preferred: Vec<PrivateKey>| {
+			let config = HostConfig {
+				identity_files: files.to_vec(),
+				identities_only: Some(true),
+				..HostConfig::default()
+			};
+			inventory(&KeySource::Auto, Some(&agent.socket), &config, dir.path(), preferred)
+				.expect("an inventory")
+		};
+		let public = |path: &Path| path.with_added_extension("pub");
+
+		// A public key file names the agent's key, whatever the agent's order.
+		let (keys, skipped) = only(&[public(&personal)], Vec::new());
+		assert_eq!(comments(&keys), ["personal"]);
+		assert!(skipped.is_empty(), "{skipped:?}");
+		proofs_verify(&keys[0], &authorized(&personal));
+
+		// The files' order, and a key named by both of its files once.
+		let (keys, skipped) = only(&[public(&personal), work.clone(), public(&work)], Vec::new());
+		assert_eq!(comments(&keys), ["personal", "work"]);
+		assert!(skipped.is_empty(), "{skipped:?}");
+
+		// An encrypted key's file still names the agent's key.
+		let locked = std::process::Command::new("ssh-keygen")
+			.args(["-q", "-p", "-P", "", "-N", "secret", "-f"])
+			.arg(&work)
+			.output()
+			.expect("ssh-keygen runs");
+		assert!(locked.status.success(), "{}", String::from_utf8_lossy(&locked.stderr));
+		std::fs::remove_file(public(&work)).expect("no public file");
+		let (keys, _) = only(std::slice::from_ref(&work), Vec::new());
+		assert_eq!(comments(&keys), ["work"]);
+
+		// Not in the agent: said so, and no other key takes its place.
+		let missing = dir.path().join("missing");
+		let (keys, skipped) = only(&[public(&absent), missing.clone()], Vec::new());
+		assert!(keys.is_empty(), "{:?}", comments(&keys));
+		let named: Vec<_> = skipped.iter().map(|s| s.key.clone()).collect();
+		assert_eq!(named, [public(&absent), missing].map(|p| p.display().to_string()));
+		assert!(skipped[0].reason.contains("ssh-agent"), "{skipped:?}");
+
+		// The application's own key stays, first.
+		let (keys, _) = only(&[public(&personal)], vec![key("device")]);
+		assert_eq!(comments(&keys), ["device", "personal"]);
+
+		// Without an IdentityFile the default files are the configured ones.
+		let (keys, skipped) = only(&[], Vec::new());
+		assert_eq!(comments(&keys), ["id_ed25519"]);
+		assert!(skipped.is_empty(), "{skipped:?}");
+		agent.add(&default);
+		let (keys, _) = only(&[], Vec::new());
+		assert_eq!(comments(&keys), ["id_ed25519"], "from the agent, not again from its file");
+
+		// `IdentitiesOnly no` keeps offering everything.
+		let config = HostConfig {
+			identity_files: vec![personal],
+			identities_only: Some(false),
+			..HostConfig::default()
+		};
+		let (keys, _) =
+			inventory(&KeySource::Agent, Some(&agent.socket), &config, dir.path(), Vec::new())
+				.expect("the agent answers");
+		assert_eq!(comments(&keys), ["unrelated", "work", "personal", "id_ed25519"]);
 	}
 
 	#[test]
@@ -841,10 +993,8 @@ Nob3J0LXA1MjEB
 		agent.add(&weak);
 
 		let (keys, skipped) =
-			inventory(&KeySource::Agent, Some(&agent.socket), &[], Path::new(NO_HOME), Vec::new())
-				.expect("the agent answers");
-		let offered: Vec<_> = keys.iter().map(|k| k.public().comment()).collect();
-		assert_eq!(offered, ["id_ed25519"], "only the plain Ed25519 key is offered");
+			offered(&KeySource::Agent, Some(&agent.socket)).expect("the agent answers");
+		assert_eq!(comments(&keys), ["id_ed25519"], "only the plain Ed25519 key is offered");
 		assert_eq!(skipped.len(), 2, "{skipped:?}");
 		assert!(
 			skipped
@@ -859,9 +1009,7 @@ Nob3J0LXA1MjEB
 			"{skipped:?}"
 		);
 
-		let named =
-			inventory(&KeySource::File(weak.clone()), None, &[], Path::new(NO_HOME), Vec::new())
-				.map(|_| ());
+		let named = offered(&KeySource::File(weak.clone()), None).map(|_| ());
 		let error = named.expect_err("a named weak key is an error").to_string();
 		assert!(error.contains("1024-bit RSA"), "{error}");
 		let authorized = authorized(&weak);

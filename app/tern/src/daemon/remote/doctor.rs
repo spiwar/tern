@@ -393,7 +393,7 @@ fn identities(spec: &HostSpec, network: Option<Network>, report: &mut Report) {
 	let (credentials, skipped) = match proof::ssh::inventory(
 		&KeySource::Auto,
 		socket.as_deref(),
-		&ssh.identity_files,
+		&ssh,
 		&home,
 		client::preferred_keys(&KeySource::Auto),
 	) {
@@ -939,6 +939,7 @@ fn auth_failed(error: &ConnectError) -> Check {
 				None => check,
 			}
 		},
+		ConnectError::Unsigned { .. } => Check::fail("auth", error.to_string()),
 		ConnectError::NoCredentials(_) => Check::fail("auth", error.to_string())
 			.fix(stencil_i18n::tr!("daemon.remote_doctor.ssh_add_key_host_authorizes",)),
 		_ => Check::fail("auth", error.to_string())

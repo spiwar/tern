@@ -138,6 +138,7 @@ fn steady_scrolling_allocates_nothing_and_keystrokes_land() {
 	let mut renderer = gfx::Renderer::new(&gpu);
 	const LINES: usize = 8_000;
 	const PRIME: usize = 240;
+	const PAST: usize = 60;
 	const WARM: usize = 60;
 	let text = corpus(LINES);
 	let size = text.len() as u64;
@@ -237,13 +238,21 @@ fn steady_scrolling_allocates_nothing_and_keystrokes_land() {
 	// in, allocating their window slots, and on a loaded machine they arrive
 	// late, so rows paint plain and the glyph buckets grow to a new
 	// high-water mark. Both are first-visit fills, not steady scrolling.
-	for _ in 0..PRIME {
+	// Colors are asked for in bands reaching past the viewport, placed
+	// differently each time through: primed only as far as the measured
+	// frames go, their last band would take in lines never seen.
+	for _ in 0..PRIME + PAST {
 		now += 1000.0 / 120.0;
-		stencil_highlight::settle_trackers();
 		step(&mut app, &mut renderer, now);
+		// A sync can ask for lines the lexer passed unpublished: scrolled past
+		// without them, they would arrive on the second visit.
+		while stencil_highlight::settle_trackers() {
+			frame(&mut app, &mut renderer, now);
+		}
 	}
-	app.code
-		.with(&mut app.ui, |ui, view, doc| view.scroll_by(ui, doc, 0.0, -37.0 * PRIME as f64));
+	app.code.with(&mut app.ui, |ui, view, doc| {
+		view.scroll_by(ui, doc, 0.0, -37.0 * (PRIME + PAST) as f64)
+	});
 	for _ in 0..WARM {
 		now += 1000.0 / 120.0;
 		step(&mut app, &mut renderer, now);

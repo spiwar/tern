@@ -13,7 +13,7 @@
     },
     "sdk/typescript": {
       "name": "@stencil-hq/tern",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "devDependencies": {
         "@types/bun": "1.4.2",
         "@types/node": "catalog:",

@@ -433,7 +433,13 @@ impl LspClient {
 	) -> Result<T, LspError> {
 		let result = if let Some(stop) = stop {
 			flume::Selector::new()
-				.recv(&rx, |r| r.unwrap_or(Err(LspError::Closed)))
+				// The selector can miss a reply sent as it looked, and see only
+				// that its sender hung up after.
+				.recv(&rx, |r| {
+					r.ok()
+						.or_else(|| rx.try_recv().ok())
+						.unwrap_or(Err(LspError::Closed))
+				})
 				.recv(stop, |_| Err(LspError::Canceled))
 				.wait_timeout(timeout)
 				.unwrap_or(Err(LspError::Timeout))

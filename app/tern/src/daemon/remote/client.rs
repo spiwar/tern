@@ -33,7 +33,7 @@ use stencil_net::{
 	pins::KnownHosts,
 	proof::{
 		self, agent,
-		ssh::{Credential, KeySource},
+		ssh::{Credential, KeySource, Skipped},
 		ssh_config,
 	},
 	race,
@@ -72,7 +72,8 @@ pub enum Auth {
 	/// Tailscale when the host is on the tailnet, and SSH keys from
 	/// `ssh-agent` (`ssh_config`'s `IdentityAgent` for the host, else
 	/// `$SSH_AUTH_SOCK`), its `IdentityFile`s and
-	/// `~/.ssh/id_{ed25519,ecdsa,rsa}`.
+	/// `~/.ssh/id_{ed25519,ecdsa,rsa}`; only the configured ones under its
+	/// `IdentitiesOnly`.
 	Auto,
 	/// Only keys `ssh-agent` holds.
 	Agent,
@@ -154,6 +155,14 @@ pub enum ConnectError {
 	/// Nothing to authenticate with (no agent keys, no key files, not on
 	/// the tailnet; hosts reached by endpoint id take only SSH keys).
 	NoCredentials(String),
+	/// The host answered, but time ran out while a key was asked to sign the
+	/// login: an agent waiting on a hardware key or a confirmation.
+	Unsigned {
+		/// The key asked.
+		key:     OfferedKey,
+		/// How long the whole attempt was given.
+		timeout: Duration,
+	},
 	/// The host did not answer (name, network, timeout).
 	Unreachable(Unreachable),
 	/// The host answered with something unexpected.
@@ -268,6 +277,14 @@ impl fmt::Display for ConnectError {
 			),
 			Self::Denied(denial) => write!(f, "The host refused: {denial}"),
 			Self::NoCredentials(why) => write!(f, "Nothing to log in with: {why}"),
+			Self::Unsigned { key, timeout } => write!(
+				f,
+				"The host answered, but the key {key} did not sign the login within {} s. If it is a \
+				 hardware key, check that it is connected and unlocked, and touch it when it asks; to \
+				 log in with another key, name that one with IdentityFile and IdentitiesOnly for this \
+				 host in ~/.ssh/config",
+				timeout.as_secs_f32()
+			),
 			Self::Unreachable(unreachable) => write!(f, "The host did not answer: {unreachable}"),
 			Self::Protocol(why) => write!(f, "The host answered unexpectedly: {why}"),
 			Self::LegacyHost { authority } => write!(
@@ -666,10 +683,10 @@ pub(super) fn probe_with(
 		.map_err(ConnectError::unreachable)?;
 	runtime.block_on(async {
 		let dialer = link.dialer()?;
-		let tried = Mutex::new(Vec::new());
-		let login = link.login(&dialer, &tried, None, None);
+		let progress = Progress::default();
+		let login = link.login(&dialer, &progress, None, None);
 		let outcome = tokio::time::timeout(options.timeout, login).await;
-		let login = settle(outcome, &tried.lock(), options.timeout)?;
+		let login = settle(outcome, &progress, options.timeout)?;
 		let seen = match watch {
 			Some(within) => Some(direct_within(&login.conn, within).await),
 			None => None,
@@ -717,10 +734,10 @@ fn update_login<T>(
 		.map_err(|e| e.to_string())?;
 	runtime.block_on(async {
 		let dialer = link.dialer().map_err(|e| e.to_string())?;
-		let tried = Mutex::new(Vec::new());
-		let login = link.login(&dialer, &tried, None, None);
+		let progress = Progress::default();
+		let login = link.login(&dialer, &progress, None, None);
 		let outcome = tokio::time::timeout(options.timeout, login).await;
-		let mut login = settle(outcome, &tried.lock(), options.timeout).map_err(|e| e.to_string())?;
+		let mut login = settle(outcome, &progress, options.timeout).map_err(|e| e.to_string())?;
 		let presented = link.seen.lock().clone();
 		rekey_moved(spec, options, &link.trusted(), presented.as_ref());
 		let result = then(&mut login).await;
@@ -1147,15 +1164,26 @@ enum Leg {
 	Relay(NodeId, noq::ClientConfig),
 }
 
+/// How far a connection attempt got, which outlives it to say what it was
+/// waiting for when it ran out of time ([`settle`]).
+#[derive(Default)]
+struct Progress {
+	/// The ways dialed so far, in order; only the winner's once one won.
+	tried:   Mutex<Vec<Way>>,
+	/// The key signing now.
+	signing: Mutex<Option<OfferedKey>>,
+}
+
 /// What the lanes of one connection attempt share.
 struct Attempt<'a> {
-	/// The ways dialed so far, in order; only the winner's once one won.
+	/// The ways dialed so far ([`Progress::tried`]).
 	tried:       &'a Mutex<Vec<Way>>,
 	/// The round trip direct handshakes start from: a reconnect's last
 	/// measured one ([`tls::client_transport`]).
 	rtt:         Option<Duration>,
-	/// The keys to offer, loaded when a way first needs them.
-	credentials: tokio::sync::OnceCell<Vec<Credential>>,
+	/// The keys to offer and those skipped, loaded when a way first needs
+	/// them.
+	credentials: tokio::sync::OnceCell<(Vec<Credential>, Vec<Skipped>)>,
 	/// This machine's private networks, listed when a way first asks.
 	interfaces:  LazyLock<Interfaces>,
 	/// When it started.
@@ -1915,7 +1943,7 @@ impl Link {
 		rtt: Option<Duration>,
 	) -> Result<(Session, Welcome, Timing), ConnectError> {
 		let start = Instant::now();
-		let tried = Mutex::new(Vec::new());
+		let progress = Progress::default();
 		let login = async {
 			let hello = Request::Hello {
 				version:  wire::VERSION,
@@ -1927,7 +1955,7 @@ impl Link {
 			}
 			.encode();
 			let Login { conn, mut send, recv, greeted, service, codec, timing, .. } = self
-				.login(dialer, &tried, rtt, Some(hello.as_slice()))
+				.login(dialer, &progress, rtt, Some(hello.as_slice()))
 				.await?;
 			// Before the welcome reaches the session: what it shows of the
 			// host's Tern is this connection's.
@@ -1947,7 +1975,7 @@ impl Link {
 			Ok((Session { conn, frames, written, replies, histories, tally }, timing))
 		};
 		let outcome = tokio::time::timeout(deadline, login).await;
-		let (mut session, mut timing) = settle(outcome, &tried.lock(), deadline)?;
+		let (mut session, mut timing) = settle(outcome, &progress, deadline)?;
 		let conn = session.conn.clone();
 		let watch = Watch::new(conn.streamed(), start, deadline, Instant::now());
 		let welcomed = watched(watch, &conn, welcome(&mut session, shared)).await;
@@ -1962,13 +1990,13 @@ impl Link {
 			Err(error) => {
 				// What the host still sends would only slow the next attempt.
 				conn.close(0, b"bye");
-				Err(error.via(&tried.lock()))
+				Err(error.via(&progress.tried.lock()))
 			},
 		}
 	}
 
 	/// Dials the host — its one way, else racing its ways ([`Self::race`]),
-	/// noting in `tried` those dialed, then only the one that answered —
+	/// noting in `progress` those dialed, then only the one that answered —
 	/// checks its key, says hello and authenticates, the keys loading while
 	/// it dials. Where the host picked the bound login
 	/// ([`profile::ALPN_BOUND`]) the hello carries the first key's proof and
@@ -1978,12 +2006,12 @@ impl Link {
 	async fn login(
 		&self,
 		dialer: &Dialer,
-		tried: &Mutex<Vec<Way>>,
+		progress: &Progress,
 		rtt: Option<Duration>,
 		mut hello: Option<&[u8]>,
 	) -> Result<Login, ConnectError> {
 		let attempt = Attempt {
-			tried,
+			tried: &progress.tried,
 			rtt,
 			credentials: tokio::sync::OnceCell::new(),
 			interfaces: LazyLock::new(Interfaces::current),
@@ -1999,12 +2027,12 @@ impl Link {
 		};
 		let answered = attempt.start.elapsed();
 		{
-			let mut tried = tried.lock();
+			let mut tried = progress.tried.lock();
 			tried.clear();
 			tried.push(way.clone());
 		}
 		let lane = &dialer.lanes[lane];
-		let credentials = self.keys(&attempt).await?;
+		let (credentials, _) = self.keys(&attempt).await?;
 		let keys: Vec<String> = credentials.iter().map(Credential::openssh).collect();
 		// The bound login: the host chose it, the handshake is complete
 		// (no 0-RTT data waiting on it), and no Tailscale identity is tried
@@ -2017,7 +2045,7 @@ impl Link {
 					tls::exporter(&conn, &profile::BOUND).map_err(ConnectError::unreachable)?;
 				let user = self.spec.user.as_deref().unwrap_or_default();
 				let message = profile::bound_transcript(&exporter, user, &keys[0]);
-				let signature = sign(credential, profile::BOUND, message).await?;
+				let signature = sign(credential, profile::BOUND, message, &progress.signing).await?;
 				let greeting = hello
 					.take_if(|frame| frame.len() <= MAX_GREETING)
 					.map(Bytes::copy_from_slice);
@@ -2047,7 +2075,12 @@ impl Link {
 			.map_err(|e| self.host_error(&lane.seen, e))?;
 		let presented = lane.seen.lock().clone();
 		*self.seen.lock() = presented;
-		let asked = Asked { user: self.spec.user.as_deref(), tailscale, credentials };
+		let asked = Asked {
+			user: self.spec.user.as_deref(),
+			tailscale,
+			credentials,
+			signing: &progress.signing,
+		};
 		let (identity, service, codec) =
 			authenticate(&conn, &mut send, &mut recv, &asked, &mut hello).await?;
 		// The host took the code: it is spent.
@@ -2062,20 +2095,22 @@ impl Link {
 		Ok(Login { conn, send, recv, identity, service, codec, greeted: hello.is_none(), timing })
 	}
 
-	/// The keys to offer in `attempt`, loaded when a way first needs them
-	/// ([`Self::credentials`]).
-	async fn keys<'a>(&self, attempt: &'a Attempt<'_>) -> Result<&'a [Credential], ConnectError> {
+	/// The keys to offer in `attempt` and those skipped, loaded when a way
+	/// first needs them ([`Self::credentials`]).
+	async fn keys<'a>(
+		&self,
+		attempt: &'a Attempt<'_>,
+	) -> Result<&'a (Vec<Credential>, Vec<Skipped>), ConnectError> {
 		attempt
 			.credentials
 			.get_or_try_init(|| self.credentials())
 			.await
-			.map(Vec::as_slice)
 	}
 
-	/// The keys to offer.
-	async fn credentials(&self) -> Result<Vec<Credential>, ConnectError> {
+	/// The keys to offer, and those skipped ([`proof::ssh::inventory`]).
+	async fn credentials(&self) -> Result<(Vec<Credential>, Vec<Skipped>), ConnectError> {
 		let source = match &self.options.auth {
-			Auth::Tailscale => return Ok(Vec::new()),
+			Auth::Tailscale => return Ok((Vec::new(), Vec::new())),
 			Auth::Auto => KeySource::Auto,
 			Auth::Agent => KeySource::Agent,
 			Auth::KeyFile(path) => KeySource::File(path.clone()),
@@ -2084,10 +2119,10 @@ impl Link {
 		stencil_os::unblock(stencil_thread::Qos::User, move || {
 			let home = crate::session::home_dir();
 			let ssh = ssh_config::lookup(&home, &host, user.as_deref());
-			proof::ssh::credentials(
+			proof::ssh::inventory(
 				&source,
 				agent_socket(&ssh).as_deref(),
-				&ssh.identity_files,
+				&ssh,
 				&home,
 				preferred_keys(&source),
 			)
@@ -2145,13 +2180,9 @@ impl Link {
 		// The keys are wanted once the handshake is done: they load while
 		// it runs.
 		let keys = async {
-			if self.keys(attempt).await?.is_empty() && !tailscale {
-				return Err(ConnectError::NoCredentials(String::from(if addr.is_some() {
-					"no SSH keys in ssh-agent or ~/.ssh, and the host is not on the tailnet"
-				} else {
-					"no SSH keys in ssh-agent or ~/.ssh (a host reached by endpoint id takes SSH keys \
-					 only)"
-				})));
+			let (credentials, skipped) = self.keys(attempt).await?;
+			if credentials.is_empty() && !tailscale {
+				return Err(ConnectError::NoCredentials(no_keys(addr.is_some(), skipped)));
 			}
 			Ok(())
 		};
@@ -2345,22 +2376,44 @@ fn layout_lanes(lanes: &[Lane]) -> (Vec<stencil_net::Way>, Vec<usize>, Option<us
 	(ways, raced, early)
 }
 
+/// Why there is no key to offer a host dialed directly (`direct`) or by its
+/// endpoint id: what was looked at, then each key `skipped` and its reason.
+fn no_keys(direct: bool, skipped: &[Skipped]) -> String {
+	let mut why = String::from(if direct {
+		"no usable SSH key in ssh-agent or ~/.ssh, and the host is not on the tailnet"
+	} else {
+		"no usable SSH key in ssh-agent or ~/.ssh (a host reached by endpoint id takes SSH keys only)"
+	});
+	for Skipped { key, reason } in skipped {
+		why.push_str("; ");
+		why.push_str(key);
+		why.push_str(": ");
+		why.push_str(reason);
+	}
+	why
+}
+
 /// An attempt's outcome as the user should see it: out of time after
-/// `deadline`, and an unanswered one naming the ways it went (`tried`).
+/// `deadline`, waiting for a key to sign or for the host, and an unanswered
+/// one naming the ways it went (`progress`).
 fn settle<T>(
 	outcome: Result<Result<T, ConnectError>, tokio::time::error::Elapsed>,
-	tried: &[Way],
+	progress: &Progress,
 	deadline: Duration,
 ) -> Result<T, ConnectError> {
 	outcome
 		.unwrap_or_else(|_| {
-			Err(ConnectError::Unreachable(Unreachable {
-				ways:    Vec::new(),
-				timeout: Some(deadline),
-				why:     String::from("timed out"),
-			}))
+			let signing = progress.signing.lock().take();
+			Err(match signing {
+				Some(key) => ConnectError::Unsigned { key, timeout: deadline },
+				None => ConnectError::Unreachable(Unreachable {
+					ways:    Vec::new(),
+					timeout: Some(deadline),
+					why:     String::from("timed out"),
+				}),
+			})
 		})
-		.map_err(|error| error.via(tried))
+		.map_err(|error| error.via(&progress.tried.lock()))
 }
 
 /// Opens the control stream on `conn` and says `hello` on it: as early data
@@ -2498,6 +2551,8 @@ struct Asked<'a> {
 	tailscale:   bool,
 	/// The keys offered, in order.
 	credentials: &'a [Credential],
+	/// Where the key signing now is noted ([`Progress::signing`]).
+	signing:     &'a Mutex<Option<OfferedKey>>,
 }
 
 /// Answers the server's challenge until it accepts, returning the identity
@@ -2544,7 +2599,7 @@ async fn authenticate(
 					&user,
 					&credential.openssh(),
 				);
-				let signature = sign(credential, profile::DOMAIN, message).await?;
+				let signature = sign(credential, profile::DOMAIN, message, asked.signing).await?;
 				proto::write_msg(send, &ClientMsg::Proof { signature })
 					.await
 					.map_err(broken)?;
@@ -2584,15 +2639,21 @@ async fn authenticate(
 }
 
 /// `credential`'s SSHSIG over `message` in `domain`, made off the loop:
-/// signing may wait on the agent (a confirmation, a hardware key).
+/// signing may wait on the agent (a confirmation, a hardware key). While it
+/// does, `signing` names the key.
 async fn sign(
 	credential: &Credential,
 	domain: stencil_net::ProofDomain,
 	message: Vec<u8>,
+	signing: &Mutex<Option<OfferedKey>>,
 ) -> Result<String, ConnectError> {
+	*signing.lock() = Some(OfferedKey::of(credential));
 	let credential = credential.clone();
-	stencil_os::unblock(stencil_thread::Qos::User, move || credential.sign(&domain, &message))
-		.await
+	let signed =
+		stencil_os::unblock(stencil_thread::Qos::User, move || credential.sign(&domain, &message))
+			.await;
+	*signing.lock() = None;
+	signed
 		.map_err(|e| ConnectError::NoCredentials(e.to_string()))?
 		.map_err(|e| ConnectError::NoCredentials(e.to_string()))
 }
@@ -3034,6 +3095,77 @@ mod tests {
 				.expect("the check ends the wait");
 			assert!(ended, "the wait ended for the check");
 		});
+	}
+
+	/// An agent whose hardware key never signs is told apart from a host
+	/// that never answers, before and after the signature is asked for.
+	#[cfg(unix)]
+	#[tokio::test(flavor = "current_thread")]
+	async fn an_attempt_out_of_time_names_the_key_it_waited_for() {
+		use std::io::{Read as _, Write as _};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let socket = dir.path().join("agent.sock");
+		let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+		let key = PrivateKey::ed25519("card").expect("key");
+		// Lists the key, then takes the request to sign and says nothing
+		// until the client is gone.
+		let mut identities = vec![12, 0, 0, 0, 1];
+		stencil_sshkey::put_string(&mut identities, key.public().blob());
+		stencil_sshkey::put_string(&mut identities, b"card");
+		let (done, over) = flume::bounded::<()>(1);
+		stencil_thread::Builder::new("test-agent", stencil_thread::Qos::User)
+			.spawn(move || {
+				let (mut listing, _) = listener.accept().expect("a client");
+				let mut request = [0; 5];
+				listing.read_exact(&mut request).expect("a request");
+				let mut reply = Vec::new();
+				stencil_sshkey::put_string(&mut reply, &identities);
+				listing.write_all(&reply).expect("the identities");
+				let _signing = listener.accept().expect("a client");
+				let _ = over.recv();
+			})
+			.expect("spawn");
+		let (keys, _) = proof::ssh::inventory(
+			&KeySource::Agent,
+			Some(&socket),
+			&ssh_config::HostConfig::default(),
+			dir.path(),
+			Vec::new(),
+		)
+		.expect("the agent answers");
+
+		let progress = Progress::default();
+		let limit = Duration::from_millis(100);
+		let signed = sign(&keys[0], profile::BOUND, b"login".to_vec(), &progress.signing);
+		let outcome = tokio::time::timeout(limit, signed).await;
+		let error = settle(outcome, &progress, limit).expect_err("no signature");
+		assert_eq!(error, ConnectError::Unsigned {
+			key:     OfferedKey::of(&keys[0]),
+			timeout: limit,
+		});
+		assert!(!error.fatal(), "the key may be touched the next time");
+		drop(done);
+
+		// Once a key signed, silence is the host's again.
+		let file = Credential::from_key(key);
+		sign(&file, profile::BOUND, b"login".to_vec(), &progress.signing)
+			.await
+			.expect("signs");
+		let silent = tokio::time::timeout(limit, std::future::pending::<Result<(), _>>()).await;
+		let error = settle(silent, &progress, limit).expect_err("no answer");
+		assert!(matches!(error, ConnectError::Unreachable(_)), "{error:?}");
+	}
+
+	/// Having no key to offer says what became of each one looked at.
+	#[test]
+	fn no_key_to_offer_names_the_configured_key_and_why() {
+		let skipped = [Skipped {
+			key:    String::from("/home/me/.ssh/personal.pub"),
+			reason: String::from("not in ssh-agent"),
+		}];
+		let why = no_keys(true, &skipped);
+		assert!(why.ends_with("tailnet; /home/me/.ssh/personal.pub: not in ssh-agent"), "{why}");
 	}
 
 	/// When every way fails, a key that is not the host's is what the user

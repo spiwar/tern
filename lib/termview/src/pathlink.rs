@@ -12,14 +12,14 @@
 //! `#Lstart-Lend` or `#Lstart-end`, `(line)` / `(line,col)` (`MSBuild`,
 //! `tsc`) or Python's `", line N"`. Numbers (`12:30:45`), flags (`-v`) and
 //! URLs are not paths.
-//! In terminal output, matching single or double quotes can enclose a
-//! path with spaces.
+//! Quotes and code spans can enclose paths with spaces. Unquoted, a path
+//! prefix extends across spaces to a file name only in a terminal.
 //!
 //! What a path names is the caller's to check: a terminal asks the disk;
 //! text drawn without asking it ([`files`], [`whole`] with [`names_file`])
-//! keeps to paths that look like files: a separator or a position, and an
-//! extension. There a mention's `@` (`@src/a.rs`, as prompts name files to an
-//! agent) is not part of the path.
+//! keeps to paths that look like files, with at least two of a separator,
+//! a position and an extension. There a mention's `@` (`@src/a.rs`, as
+//! prompts name files to an agent) is not part of the path.
 
 use std::ops::Range;
 
@@ -61,8 +61,8 @@ const SUFFIX_REACH: usize = 16;
 /// Longest file extension [`names_file`] takes (`.webmanifest`).
 const MAX_EXT: usize = 12;
 
-/// Whether `c` ends a path.
-fn breaks(c: char) -> bool {
+/// Whether `c` ends an unquoted path token.
+pub fn breaks(c: char) -> bool {
 	c.is_whitespace()
 		|| c.is_control()
 		|| matches!(c, '"' | '\'' | '`' | '(' | ')' | '{' | '}' | '<' | '>' | '|' | ',' | ';' | '=')
@@ -72,8 +72,8 @@ fn breaks(c: char) -> bool {
 		|| ('\u{E000}'..='\u{F8FF}').contains(&c)
 }
 
-/// The single token under `i`. Keep this as a fallback when the wider
-/// [`quoted`] candidate turns out to be a diagnostic rather than a file.
+/// The single token under `i`, a fallback when an [`expanded`] candidate
+/// does not exist on disk.
 pub fn at(text: &[char], i: usize) -> Option<Found> {
 	let &c = text.get(i)?;
 	if !breaks(c)
@@ -96,7 +96,7 @@ pub fn at(text: &[char], i: usize) -> Option<Found> {
 
 /// Quoted alternatives to [`at`], in row order. Pair delimiters from the
 /// left so an apostrophe inside double quotes cannot start another path.
-pub fn quoted(text: &[char]) -> impl Iterator<Item = Found> + '_ {
+fn quoted(text: &[char]) -> impl Iterator<Item = Found> + '_ {
 	let mut next = 0;
 	std::iter::from_fn(move || {
 		while next < text.len() {
@@ -131,15 +131,172 @@ pub fn quoted(text: &[char]) -> impl Iterator<Item = Found> + '_ {
 	})
 }
 
-/// The path `text` is as a whole (a code span: `src/a.rs:12`), brackets and
-/// parentheses included (`app/(auth)/page.tsx`); `None` when it holds
-/// whitespace or more than a path.
-pub fn whole(text: &[char]) -> Option<Found> {
-	if text.iter().any(|c| c.is_whitespace() || c.is_control()) {
+/// Wider alternatives to [`at`] in row order, for callers that check
+/// existence before offering a terminal link.
+pub fn expanded(text: &[char]) -> impl Iterator<Item = Found> + '_ {
+	scan(text, Context::Terminal)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Context {
+	Terminal,
+	Prose,
+}
+
+fn scan(text: &[char], context: Context) -> impl Iterator<Item = Found> + '_ {
+	let mut quotes = quoted(text).peekable();
+	let mut i = 0;
+	std::iter::from_fn(move || {
+		while i < text.len() {
+			if let Some(q) = quotes.next_if(|q| q.span.start <= i)
+				&& q.span.start == i
+				&& (context == Context::Terminal
+					|| (names_file(text, &q) && bounded_path(&text[q.path.clone()])))
+			{
+				i = q.span.end;
+				return Some(q);
+			}
+			if breaks(text[i]) {
+				i += 1;
+				continue;
+			}
+			let start = i;
+			i = token_end(text, i);
+			let range = if context == Context::Prose {
+				mentioned(text, start..i)
+			} else {
+				start..i
+			};
+			let found = match context {
+				Context::Terminal => spaced(text, range),
+				Context::Prose => link(text, range).filter(|f| names_file(text, f)),
+			};
+			if let Some(found) = found {
+				i = i.max(found.span.end);
+				return Some(found);
+			}
+		}
+		None
+	})
+}
+
+/// Extend an unfinished path prefix to the first complete file reference.
+/// For terminals only: without a filesystem check, a folder, the words after
+/// it and a later file (`In ~/project run src/main.rs`) read as one path.
+fn spaced(text: &[char], first: Range<usize>) -> Option<Found> {
+	if text.get(first.end) != Some(&' ') {
 		return None;
 	}
+	let prefix = &text[first.clone()];
+	if !prefix.iter().any(separator) {
+		return None;
+	}
+	let f = link(text, first.clone())?;
+	if f.line.is_some() || names_file(text, &f) {
+		return None;
+	}
+	let start = f.path.start;
+	let mut end = first.end;
+	let limit = text.len().min(start + MAX_PATH + 1);
+	if end >= limit {
+		return None;
+	}
+	loop {
+		let next = end + text[end..limit].iter().take_while(|&&c| c == ' ').count();
+		if next == end || next == limit || breaks(text[next]) {
+			break;
+		}
+		let stop = token_end(&text[..limit], next);
+		if stop == limit && limit < text.len() && !breaks(text[limit]) {
+			return None;
+		}
+		let piece = &text[next..stop];
+		if explicit_start(piece) || piece[0] == '-' || piece.iter().any(shell_char) {
+			break;
+		}
+		end = stop;
+		if (piece.iter().any(|c| matches!(c, '.' | ':' | '#')) || text.get(end) == Some(&'('))
+			&& let Some(found) = link(text, start..end)
+			&& found.path.end > next
+			&& (names_file(text, &found) || found.line.is_some())
+		{
+			return Some(found);
+		}
+	}
+	// The terminal can verify an extensionless name without checking
+	// every intervening word as a separate path.
+	if end > first.end {
+		link(text, start..end)
+	} else {
+		None
+	}
+}
+
+/// The path `text` is as a whole (a code span), including spaces,
+/// brackets and parentheses (`app/(auth)/My Page.tsx`).
+pub fn whole(text: &[char]) -> Option<Found> {
 	let t = mentioned(text, 0..text.len());
-	link(text, t.clone()).filter(|found| found.span == t)
+	let path = &text[t.clone()];
+	if path.first().is_none_or(|c| c.is_whitespace())
+		|| path.last().is_none_or(|c| c.is_whitespace())
+		|| path
+			.iter()
+			.any(|c| c.is_control() || (c.is_whitespace() && *c != ' '))
+	{
+		return None;
+	}
+	link(text, t.clone()).filter(|found| found.span == t && bounded_path(&text[found.path.clone()]))
+}
+
+/// Whether delimited text is one path. With spaces, it must start like one,
+/// or a command (`bun run src/main.rs`) would read as a path, and cannot
+/// contain separate path references (a quoted diagnostic, a code-span list).
+fn bounded_path(path: &[char]) -> bool {
+	if !path.contains(&' ') {
+		return true;
+	}
+	if !explicit_start(path) {
+		return false;
+	}
+	let mut file = false;
+	for (i, part) in path
+		.split(|&c| c == ' ')
+		.filter(|p| !p.is_empty())
+		.enumerate()
+	{
+		if (i > 0 && explicit_start(part)) || part[0] == '-' {
+			return false;
+		}
+		if part.iter().any(separator) {
+			if file {
+				return false;
+			}
+			let end = part
+				.iter()
+				.rposition(|c| !matches!(c, ',' | ';'))
+				.map_or_default(|i| i + 1);
+			file = has_extension(&part[..end]);
+		}
+	}
+	true
+}
+
+/// Whether a word starts an absolute, home-relative or explicitly relative
+/// path.
+fn explicit_start(part: &[char]) -> bool {
+	match part {
+		['/' | '\\', ..] | ['~' | '.', '/' | '\\', ..] | ['.', '.', '/' | '\\', ..] => true,
+		[drive, ':', '/' | '\\', ..] => drive.is_ascii_alphabetic(),
+		_ => false,
+	}
+}
+
+fn separator(c: &char) -> bool {
+	matches!(c, '/' | '\\')
+}
+
+fn shell_char(c: &char) -> bool {
+	matches!(c, '*' | '?' | '$')
 }
 
 /// Path token `t` of `text` without a mention's leading `@` (`@src/a.rs`).
@@ -153,37 +310,25 @@ fn mentioned(text: &[char], t: Range<usize>) -> Range<usize> {
 
 /// The paths in `text` (prose) that [`names_file`], in order.
 pub fn files(text: &[char]) -> Vec<Found> {
-	let mut out = Vec::new();
-	let mut i = 0;
-	while i < text.len() {
-		if breaks(text[i]) {
-			i += 1;
-			continue;
-		}
-		let t = token(text, i);
-		i = t.end;
-		if let Some(found) = link(text, mentioned(text, t)).filter(|found| names_file(text, found)) {
-			i = i.max(found.span.end);
-			out.push(found);
-		}
-	}
-	out
+	scan(text, Context::Prose).collect()
 }
 
 /// Whether `found` (in `text`) reads as a file without asking the disk.
 ///
-/// Its path has a directory separator or a position follows it, its name
-/// has an extension (`.rs`, `.json`, not `.on` or `ui.now` alone), and it
-/// holds no glob or shell characters (`*`, `?`, `$`).
+/// It has at least two of a directory separator, a position, and a file
+/// extension, and no glob or shell characters (`*`, `?`, `$`).
 pub fn names_file(text: &[char], found: &Found) -> bool {
 	let path = &text[found.path.clone()];
-	let sep = |c: &char| matches!(c, '/' | '\\');
-	if path.iter().any(|c| matches!(c, '*' | '?' | '$'))
-		|| !(found.line.is_some() || path.iter().any(sep))
-	{
+	if path.iter().any(shell_char) {
 		return false;
 	}
-	let name = &path[path.iter().rposition(sep).map_or_default(|i| i + 1)..];
+	let dir = path.iter().any(separator);
+	let position = found.line.is_some_and(|line| line > 0);
+	(dir && position) || ((dir || position) && has_extension(path))
+}
+
+fn has_extension(path: &[char]) -> bool {
+	let name = &path[path.iter().rposition(separator).map_or_default(|i| i + 1)..];
 	let Some(dot) = name.iter().rposition(|&c| c == '.') else {
 		return false;
 	};
@@ -200,11 +345,14 @@ fn token(text: &[char], i: usize) -> Range<usize> {
 		.iter()
 		.rposition(|&c| breaks(c))
 		.map_or_default(|b| b + 1);
-	let end = text[i..]
+	start..token_end(text, i)
+}
+
+fn token_end(text: &[char], i: usize) -> usize {
+	text[i..]
 		.iter()
 		.position(|&c| breaks(c))
-		.map_or(text.len(), |b| i + b);
-	start..end
+		.map_or(text.len(), |b| i + b)
 }
 
 /// The path token `t` of `text` holds, with its position.
@@ -309,7 +457,7 @@ fn colon_position(text: &[char], s: usize, e: usize) -> Option<Written> {
 			return None;
 		}
 		let line = number(&text[j + 1..k])?;
-		if k < e && text[k] == '-' {
+		if k < e && matches!(text[k], '-' | '–') {
 			let m = digits(text, k + 1, e);
 			if m == k + 1 || !ends(m) {
 				return None;
@@ -497,6 +645,59 @@ mod tests {
 		assert_eq!(
 			find(r#""/tmp/O'Brien Docs/a.txt""#, "a.txt"),
 			"/tmp/O'Brien Docs/a.txt | /tmp/O'Brien Docs/a.txt | -:-"
+		);
+	}
+
+	#[test]
+	fn unquoted_spaced_paths_in_a_terminal_keep_their_position_and_stop_before_prose() {
+		for path in
+			["/home/me/My Docs/notes.txt", r"C:\dev\My Docs\notes.txt", "./My  Docs/notes.txt"]
+		{
+			let line = format!("Open {path}:12:4 next, then ./a.rs.");
+			let text: Vec<_> = line.chars().collect();
+			let expected = format!("{path}:12:4 | {path} | 12:4");
+			assert_eq!(show(&text, expanded(&text).next()), expected);
+		}
+		let diagnostic: Vec<_> = "see /tmp/My Docs/a.cs(7, 2): warning".chars().collect();
+		assert_eq!(
+			show(&diagnostic, expanded(&diagnostic).next()),
+			"/tmp/My Docs/a.cs(7, 2) | /tmp/My Docs/a.cs | 7:2"
+		);
+	}
+
+	#[test]
+	fn prose_does_not_join_a_folder_and_a_later_file() {
+		assert_eq!(prose("In ~/project run src/main.rs"), ["src/main.rs | src/main.rs | -:-"]);
+		assert_eq!(prose("moved from /tmp/build to src/out/app.js"), [
+			"src/out/app.js | src/out/app.js | -:-"
+		]);
+		assert!(prose("Look in /etc and edit nginx.conf").is_empty());
+		assert_eq!(prose(r#"try "bun run src/main.rs""#), ["src/main.rs | src/main.rs | -:-"]);
+		assert_eq!(code("bun run src/main.rs"), "none");
+		assert_eq!(prose("see /tmp/a.rs /tmp/b.rs"), [
+			"/tmp/a.rs | /tmp/a.rs | -:-",
+			"/tmp/b.rs | /tmp/b.rs | -:-",
+		]);
+	}
+
+	#[test]
+	fn delimited_spaced_paths_use_the_whole_name_not_just_the_tail() {
+		assert_eq!(prose(r#"Open "C:\dev\My Docs\notes.txt#L12" first."#), [
+			r"C:\dev\My Docs\notes.txt#L12 | C:\dev\My Docs\notes.txt | 12:-"
+		]);
+		assert_eq!(prose("Open './My Docs/notes.txt' first."), [
+			"./My Docs/notes.txt | ./My Docs/notes.txt | -:-"
+		]);
+		assert_eq!(prose(r#"error: "cannot open ./src/main.rs""#), [
+			"./src/main.rs | ./src/main.rs | -:-"
+		]);
+		assert_eq!(
+			code("/home/me/My Docs/notes.txt"),
+			"/home/me/My Docs/notes.txt | /home/me/My Docs/notes.txt | -:-"
+		);
+		assert_eq!(
+			code(r"C:\dev\My Docs\notes.txt:3:7"),
+			r"C:\dev\My Docs\notes.txt:3:7 | C:\dev\My Docs\notes.txt | 3:7"
 		);
 	}
 

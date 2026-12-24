@@ -1326,7 +1326,9 @@ impl QueryInput {
 			.send(Msg::QuerySnapshot(path.clone(), tx))
 			.map_err(|_| closed())?;
 		let open = flume::Selector::new()
-			.recv(&rx, |reply| reply.map_err(|_| closed()))
+			// The selector can miss a reply sent as it looked, and see only that
+			// its sender hung up after.
+			.recv(&rx, |reply| reply.ok().or_else(|| rx.try_recv().ok()).ok_or_else(closed))
 			.recv(stop, |_| Err(String::from("canceled: query canceled")))
 			.wait()?;
 		Ok((path, open))

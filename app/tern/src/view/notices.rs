@@ -14,7 +14,10 @@
 //! saying what happened. Its id names the pane (`pane:12`), so a newer one
 //! about the same pane replaces it. Clicking it brings Tern forward, this
 //! window in front, on that pane (switching tab and session). While Tern is the
-//! active app nothing posts: the banners ([`super::banners`]) say it.
+//! active app nothing posts: the banners ([`super::banners`]) say it, with a
+//! sound when asked for (Sound while Tern is in front,
+//! `agents.sound_in_front`, off by default): one for what would have posted
+//! ([`calls`]), so the two never sound together.
 //! Entries already in the inbox when the window opens never post. On a
 //! desktop a notification goes with its entry ([`outlived`]): once the
 //! program no longer waits, or the user saw it, dismissed it or closed its
@@ -67,7 +70,9 @@
 use std::collections::HashMap;
 
 use stencil_i18n::tr;
-use stencil_window::system::{AppPhase, Notification, NotificationAction, NotificationChannel};
+use stencil_window::system::{
+	AppPhase, Notification, NotificationAction, NotificationChannel, Sound,
+};
 
 use super::{
 	Tern,
@@ -114,6 +119,13 @@ const PREFIX: &str = "pane:";
 #[cfg(native)]
 const PLUGIN_PREFIX: &str = "plugin:";
 
+/// The sound while Tern is in front, and its key: a newer one replaces it.
+const CHIME: (&str, Sound) = ("attention", Sound {
+	data:   include_bytes!("../../assets/sounds/attention.wav"),
+	volume: 0.5,
+	looped: false,
+});
+
 /// The last notification posted for a pane.
 #[derive(Debug)]
 struct Posted {
@@ -137,6 +149,9 @@ pub struct Notices {
 	/// The last notification posted per pane, while the inbox holds its
 	/// entry: a repeat of it does not post again.
 	posted:  HashMap<u64, Posted>,
+	/// What each inbox entry ([`Entry::first`]) last said while the sound was
+	/// on, in front or not: a repeat of it does not sound ([`news`]).
+	heard:   HashMap<u64, String>,
 	/// The app's last phase; `None` until the system tells one (never on a
 	/// desktop, where window focus says whether Tern is active).
 	phase:   Option<AppPhase>,
@@ -252,7 +267,8 @@ impl Reaction for Notices {
 /// stays).
 ///
 /// Then takes back those that [`outlived`] their entry; a phone takes its
-/// own back when the user returns to it ([`phase`]).
+/// own back when the user returns to it ([`phase`]). While Tern is active,
+/// the entries play one sound instead, when the user asked for it.
 pub fn sync(app: &mut Tern) {
 	#[cfg(not(hosts))]
 	if !app.notices.asked && asks_ahead(&app.session.settings.agents, app.session.hosts()) {
@@ -280,6 +296,14 @@ pub fn sync(app: &mut Tern) {
 			app.notices.shown.push(pane);
 		}
 		app.system.notify(notification);
+	}
+	if from < next
+		&& app.session.settings.agents.sound_in_front
+		&& news(&app.session, from, &mut app.notices.heard)
+		&& active
+	{
+		let (key, sound) = CHIME;
+		app.system.play_sound(key, sound);
 	}
 	let desktop = app.notices.phase.is_none();
 	for (pane, last) in outlived(&app.session, &mut app.notices.posted) {
@@ -398,6 +422,28 @@ fn due(
 		.collect()
 }
 
+/// Whether session `s`'s inbox entries numbered `from` up hold one that
+/// [`calls`] and says something not `heard` of it yet; notes what they say.
+fn news(s: &Session, from: u64, heard: &mut HashMap<u64, String>) -> bool {
+	let entries = s.inbox.entries();
+	heard.retain(|first, _| entries.iter().any(|e| e.first == *first));
+	let mut news = false;
+	for e in entries {
+		if e.seq < from || !calls(e.alert, &s.settings.agents) {
+			continue;
+		}
+		let Some(row) = Row::of(s, e) else {
+			continue;
+		};
+		let body = notice_body(row.alert, &row.label, &row.detail);
+		if heard.get(&e.first) != Some(&body) {
+			heard.insert(e.first, body);
+			news = true;
+		}
+	}
+	news
+}
+
 /// Whether `alert` about a pane posts a system notification from this
 /// window.
 ///
@@ -413,16 +459,17 @@ pub const fn posts_here(
 	posts(alert, active, agents) && !pushed.covers(alert)
 }
 
-/// Whether `alert` posts a system notification.
-///
-/// Never while Tern is the `active` app; otherwise a program waiting on you
-/// when Needs attention is on, one saying its turn finished or failed when
-/// Turn finished is on. A bell, a long command finishing and a program
-/// exiting never post.
+/// Whether `alert` posts a system notification: when it [`calls`], and
+/// never while Tern is the `active` app.
 pub const fn posts(alert: Alert, active: bool, agents: &AgentSettings) -> bool {
-	if active {
-		return false;
-	}
+	!active && calls(alert, agents)
+}
+
+/// Whether the settings have `alert` call for the user: a program waiting
+/// on you when Needs attention is on, one saying its turn finished or failed
+/// when Turn finished is on. A bell, a long command finishing and a program
+/// exiting never do.
+const fn calls(alert: Alert, agents: &AgentSettings) -> bool {
 	match alert {
 		Alert::Waiting => agents.notify_needs_attention,
 		Alert::Finished | Alert::Failed => agents.notify_turn_finished,
@@ -890,13 +937,14 @@ mod tests {
 	}
 
 	#[test]
-	fn a_blocked_notification_does_not_raise_a_toast_but_a_failed_link_still_does() {
+	fn a_blocked_notification_or_sound_does_not_raise_a_toast_but_a_failed_link_still_does() {
 		let mut app = Tern::new(session(AgentSettings::default()));
 		let refused = |call| SystemEvent::Failed {
 			call,
 			error: HostError::Failed(String::from("blocked by system settings")),
 		};
 		app.system_event(&refused(Call::Notify(String::from("pane:1"))));
+		app.system_event(&refused(Call::PlaySound(CHIME.0)));
 		assert!(app.ui.query_all(".toast").expect("toasts").is_empty());
 		app.system_event(&refused(Call::OpenUrl(String::from("https://example.org"))));
 		assert_eq!(app.ui.query_all(".toast").expect("toasts").len(), 1);

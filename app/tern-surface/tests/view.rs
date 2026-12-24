@@ -10642,6 +10642,34 @@ fn a_cmd_click_on_a_markdown_link_opens_it() {
 }
 
 #[test]
+fn clicking_spaced_paths_in_markdown_opens_the_whole_path() {
+	for path in ["/home/me/My Docs/notes.txt", r"C:\dev\My Docs\notes.txt"] {
+		let shown = format!("{path}:3:2");
+		let href = format!("{path}#L3C2");
+		for text in [format!("Open \"{shown}\" next."), format!("Open `{shown}` next.")] {
+			let mut pane = Pane::new();
+			pane.plain = true;
+			pane.main(&[json!({"id": "m", "k": "md", "p": {"text": text}})]);
+			let links = pane.app.ui.query_all(".sf-md .sf-link").expect("selector");
+			let [link] = links[..] else {
+				panic!("expected one link for {text:?}")
+			};
+			assert_eq!(pane.app.ui.text_content(link), shown, "{text}");
+			pane.view.take();
+			pane.click(link);
+			pane.sync();
+			assert!(
+				pane
+					.view
+					.take()
+					.contains(&Output::Open { target: href.clone(), mods: Modifiers::default() }),
+				"{text}"
+			);
+		}
+	}
+}
+
+#[test]
 fn plain_links_open_inline_links_on_click_but_not_node_links_or_shift_clicks() {
 	let mut pane = Pane::new();
 	pane.plain = true;

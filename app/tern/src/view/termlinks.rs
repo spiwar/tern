@@ -51,7 +51,7 @@ use stencil_math::Vec2;
 use stencil_term::{Screen, SurfaceMode, SurfaceState};
 use stencil_termview::{
 	Grid,
-	pathlink::{Found, at, quoted},
+	pathlink::{Found, at, breaks, expanded},
 };
 use stencil_ui::{
 	Document, EventKind, Modifiers, NodeId, PointerButton, Tag, css::Property as P, gfx::Rect, ui,
@@ -157,17 +157,17 @@ pub enum Link {
 #[derive(Debug)]
 struct Mark {
 	/// First visible row of its line.
-	row:    u16,
+	row:   u16,
 	/// The screen's width in columns.
-	width:  u16,
+	width: u16,
 	/// First cell relative to the beginning of the wrapped line.
-	start:  u32,
+	start: u32,
 	/// Cell after the last.
-	end:    u32,
-	/// Only show an inner token if its enclosing quoted path is missing.
-	quoted: Option<usize>,
+	end:   u32,
+	/// Only show an inner token if its wider path is missing.
+	wider: Option<usize>,
 	/// What it is.
-	link:   Link,
+	link:  Link,
 }
 
 /// Parsed links and hit targets live on the pane's underline layer.
@@ -223,7 +223,7 @@ struct Target {
 	start: u32,
 	/// Cell after the last.
 	end:   u32,
-	/// Pointer index for a pending quoted candidate. Only a press needs
+	/// Pointer index for a pending wider candidate. Only a press needs
 	/// to resolve the original token before the pointer moves.
 	token: Option<usize>,
 	/// The machine it is on (its pane's host).
@@ -456,7 +456,7 @@ fn press(app: &mut Tern, over: Over, button: PointerButton, mods: Modifiers, cli
 		return;
 	}
 	// Both requests share the click deadline. Ask in parallel, but
-	// never let a faster token answer override the quoted path.
+	// never let a faster token answer override the wider path.
 	let fallback = app.links.target.token.and_then(|i| {
 		let row = app.ui.state::<Row>(over.body)?;
 		let cwd = &app.session.pane(over.pane)?.dir.path;
@@ -688,14 +688,14 @@ impl Target {
 			pathlink::resolve_in(path, host, written, cwd, home);
 		};
 		self.token = None;
-		if let Some(quoted) = quoted(&text.chars).find(|f| f.span.contains(&i)) {
-			resolve(&mut self.path, &quoted);
+		if let Some(wider) = expanded(&text.chars).find(|f| f.span.contains(&i)) {
+			resolve(&mut self.path, &wider);
 			match exists.get(host, &self.path) {
 				Some(Kind::Missing) => {},
-				Some(_) => return Some(quoted),
+				Some(_) => return Some(wider),
 				None => {
 					self.token = Some(i);
-					return Some(quoted);
+					return Some(wider);
 				},
 			}
 		}
@@ -1095,7 +1095,7 @@ fn marked(screen: &Screen) -> bool {
 
 impl Mark {
 	fn eligible(&self, marks: &[Self], exists: &pathlink::Exists) -> bool {
-		let Some(k) = self.quoted else { return true };
+		let Some(k) = self.wider else { return true };
 		let Link::Path { file, .. } = &marks[k].link else {
 			return false;
 		};
@@ -1120,8 +1120,8 @@ fn scan(
 	let rows = screen.rows();
 	let width = u32::from(screen.cols().max(1));
 	let mut r = 0;
-	// A quote and the tokens it replaces share capacity. Quoted names
-	// with no original token use only the slots left after scanning.
+	// A wider path and the tokens it replaces share capacity. Paths with
+	// no original token use only the slots left after scanning.
 	let mut limit = MAX_MARKS;
 	let mut extra = Vec::new();
 	while r < rows && out.len() < limit {
@@ -1137,7 +1137,7 @@ fn scan(
 			width: screen.cols(),
 			start: cells[start],
 			end: cells[end],
-			quoted: None,
+			wider: None,
 			link,
 		};
 		let url_at = |at: usize| {
@@ -1238,7 +1238,7 @@ fn scan(
 		}
 		let end = out.len();
 		let mut token = paths;
-		for found in quoted(chars) {
+		for found in expanded(chars) {
 			let start = cells[found.span.start];
 			let stop = cells[found.span.end];
 			if out[urls..paths]
@@ -1253,7 +1253,7 @@ fn scan(
 			if token < end && out[token].start < stop {
 				let parent = out.len();
 				while token < end && out[token].start < stop {
-					out[token].quoted = Some(parent);
+					out[token].wider = Some(parent);
 					token += 1;
 				}
 				out.push(path_mark(found));
@@ -1265,18 +1265,6 @@ fn scan(
 		r = last + 1;
 	}
 	out.extend(extra.into_iter().take(limit - out.len()));
-}
-
-/// Whether `c` ends a path as [`stencil_termview::pathlink`] reads them:
-/// whitespace, quotes, brackets, the separators tool output puts around
-/// paths, box drawing and icon glyphs (where a scan for the next path may
-/// start again).
-fn breaks(c: char) -> bool {
-	c.is_whitespace()
-		|| c.is_control()
-		|| matches!(c, '"' | '\'' | '`' | '(' | ')' | '{' | '}' | '<' | '>' | '|' | ',' | ';' | '=')
-		|| ('\u{2500}'..='\u{259F}').contains(&c)
-		|| ('\u{E000}'..='\u{F8FF}').contains(&c)
 }
 
 /// A finger landed at (`x`, `y`) on pane `pane`'s body: the mark under it
@@ -1491,6 +1479,46 @@ mod tests {
 		assert!(exists.answer(6, Kind::Missing));
 		assert_eq!(click.resolve(&exists), Some(Kind::Missing));
 		assert!(visible(&exists).is_empty());
+	}
+
+	#[test]
+	fn unquoted_spaced_path_is_one_desktop_target_and_phone_mark() {
+		let path = "/project/My Docs/notes.txt";
+		let text = format!("See {path}:3:2 for details");
+		let mut screen = Screen::new(80, 1);
+		screen.feed(text.as_bytes());
+		let mut row = Row::default();
+		let host = 3;
+		let cwd = Path::new("/project");
+		let mut written = String::new();
+		let mut marks = Vec::new();
+		scan(&mut marks, &mut row, &mut written, &screen, host, Some(cwd), cwd);
+		let mut exists = pathlink::Exists::default();
+		exists.ask(host, Path::new(path), |_| 1);
+		assert!(exists.answer(1, Kind::File));
+
+		let mut target = Target::default();
+		let span = 4..4 + path.len() + ":3:2".len();
+		for i in span.clone() {
+			let found = target
+				.locate(&row, i, host, cwd, cwd, &mut written, &exists)
+				.unwrap();
+			assert_eq!(target.path, Path::new(path));
+			assert_eq!(found.span, span);
+			assert_eq!((found.line, found.col), (Some(3), Some(2)));
+		}
+		let visible: Vec<_> = marks
+			.iter()
+			.filter(|m| m.eligible(&marks, &exists))
+			.filter_map(|m| {
+				let Link::Path { file, line, col, .. } = &m.link else {
+					return None;
+				};
+				(exists.get(file.host, &file.path) == Some(Kind::File))
+					.then_some((m.start, m.end, *line, *col))
+			})
+			.collect();
+		assert_eq!(visible, [(span.start as u32, span.end as u32, Some(3), Some(2))]);
 	}
 
 	#[test]

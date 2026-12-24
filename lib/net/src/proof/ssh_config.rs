@@ -2,19 +2,20 @@
 //! `/etc/ssh/ssh_config`) says about the keys for a host.
 //!
 //! Its
-//! `IdentityAgent` and `IdentityFile`s, so a key held by an agent that is
-//! not `$SSH_AUTH_SOCK` (Secretive, 1Password, …) or kept outside the
-//! default `id_*` files signs as it would for `ssh`.
+//! `IdentityAgent`, `IdentityFile`s and `IdentitiesOnly`, so a key held by an
+//! agent that is not `$SSH_AUTH_SOCK` (Secretive, 1Password, …) or kept
+//! outside the default `id_*` files signs as it would for `ssh`, and one the
+//! host is not configured for does not.
 //!
-//! The subset `ssh_config(5)` defines for those two, nothing else:
+//! The subset `ssh_config(5)` defines for those three, nothing else:
 //! - `Host` blocks: whitespace-separated patterns with `*` and `?`, case
 //!   insensitive, `!` negating (a matching negation excludes the block whatever
 //!   else matches). Lines before the first `Host` apply to every host.
 //! - `Match all` applies everywhere; any other `Match` (its criteria can run
 //!   commands or depend on the final user and address) is taken as not
 //!   matching, so its block is skipped rather than guessed at.
-//! - The first value obtained wins (`IdentityAgent`); `IdentityFile`s add up,
-//!   in order.
+//! - The first value obtained wins (`IdentityAgent`, `IdentitiesOnly`);
+//!   `IdentityFile`s add up, in order.
 //! - Values may be quoted. Paths expand a leading `~` and the tokens `%d`
 //!   (home), `%u` (local user), `%h` (host), `%r` (remote user) and `%%`.
 //! - `IdentityAgent none` turns the agent off; `SSH_AUTH_SOCK` or `$NAME` reads
@@ -46,9 +47,11 @@ pub enum IdentityAgent {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostConfig {
 	/// `IdentityAgent`, when set.
-	pub agent:          Option<IdentityAgent>,
+	pub agent:           Option<IdentityAgent>,
 	/// `IdentityFile`s, in the order given, tokens expanded.
-	pub identity_files: Vec<PathBuf>,
+	pub identity_files:  Vec<PathBuf>,
+	/// `IdentitiesOnly`, when set: whether the agent's other keys stay out.
+	pub identities_only: Option<bool>,
 }
 
 /// What path tokens expand to.
@@ -169,6 +172,9 @@ fn apply(text: &str, base: &Path, ctx: &Context<'_>, out: &mut HostConfig, depth
 					out.identity_files.push(PathBuf::from(expand(value, ctx)));
 				}
 			},
+			"identitiesonly" if out.identities_only.is_none() => {
+				out.identities_only = args.first().and_then(|value| flag(value));
+			},
 			"include" if depth < MAX_INCLUDE_DEPTH => {
 				for pattern in &args {
 					for path in include(pattern, base, ctx.home) {
@@ -222,6 +228,15 @@ fn wildcard(pattern: &[u8], text: &[u8]) -> bool {
 		}
 	}
 	pattern[p.min(pattern.len())..].iter().all(|&c| c == b'*')
+}
+
+/// A yes-or-no value; `None` for any other, which `ssh` refuses.
+fn flag(value: &str) -> Option<bool> {
+	match value.to_ascii_lowercase().as_str() {
+		"yes" | "true" => Some(true),
+		"no" | "false" => Some(false),
+		_ => None,
+	}
 }
 
 /// An `IdentityAgent` value.
@@ -384,6 +399,18 @@ mod tests {
 			config("IdentityAgent ${MY_SOCK}\n", "h").agent,
 			Some(IdentityAgent::Env(String::from("MY_SOCK")))
 		);
+	}
+
+	#[test]
+	fn identities_only_takes_the_first_value_for_the_host() {
+		let text =
+			"Host devbox\n  IdentitiesOnly yes\nHost lab\n  identitiesonly=No\nHost *.corp\n  \
+			 IdentitiesOnly maybe\nHost * !plain\n  IdentitiesOnly true\n";
+		let only = |host| config(text, host).identities_only;
+		assert_eq!(only("devbox"), Some(true));
+		assert_eq!(only("lab"), Some(false), "a later block does not override it");
+		assert_eq!(only("build.corp"), Some(true), "a value ssh refuses sets nothing");
+		assert_eq!(only("plain"), None);
 	}
 
 	#[test]

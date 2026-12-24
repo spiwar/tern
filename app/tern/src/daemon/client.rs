@@ -119,9 +119,10 @@ const HANDSHAKE: Duration = Duration::from_secs(2);
 #[cfg(native)]
 const RESTORE_JOBS: usize = 2;
 
-/// How long a freshly started daemon gets to open its socket.
+/// How long a freshly started daemon gets to open its socket: well past
+/// what it takes, as a computer under full load holds it back for seconds.
 #[cfg(native)]
-const STARTUP: Duration = Duration::from_secs(2);
+const STARTUP: Duration = Duration::from_secs(5);
 /// How long a daemon being replaced gets to stop: after SIGTERM, and again
 /// after SIGKILL, or after `TerminateProcess` ([`Client::replace`]), or
 /// after [`Request::Stop`] ([`Client::restart_local`]). A daemon stopping

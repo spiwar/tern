@@ -23,7 +23,9 @@
 # key, then every key in its ssh-agent (ssh_config's IdentityAgent, else
 # $SSH_AUTH_SOCK), then ssh_config's IdentityFiles for the host, then
 # ~/.ssh/id_ed25519, id_ecdsa and id_rsa (unencrypted; ssh-add encrypted
-# ones); up to 16 keys. authorized_keys lines with options Tern cannot
+# ones); up to 16 keys. With IdentitiesOnly, only this device's key and the
+# IdentityFiles' keys (those ~/.ssh/id_* files' when the host has none), from
+# the agent or the files. authorized_keys lines with options Tern cannot
 # enforce (command=, from=, restrict, expiry-time=, no-pty, …) are ignored.
 #
 # Each [[allow]] names an identity — an SSH key's SHA256 fingerprint

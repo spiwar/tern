@@ -2,7 +2,7 @@
 name = "tern-sdk"
 description = "Talk to Tern over the Tern Surface Protocol: typed node builders, diffing with derived ids, flow control, event routing, print/ask helpers and a plain-text fallback."
 # Tern's release version (tools/build/release.sh), not the workspace's.
-version = "1.0.3"
+version = "1.0.4"
 edition.workspace = true
 publish = true
 authors.workspace = true
