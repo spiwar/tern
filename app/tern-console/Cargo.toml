@@ -18,6 +18,7 @@ stencil-i18n.workspace = true
 
 # The native launcher only exists on Windows.
 [target.'cfg(windows)'.dependencies]
+stencil-os.workspace = true
 windows-sys.workspace = true
 
 # Embeds the manifest (build.rs); a no-op on other targets.

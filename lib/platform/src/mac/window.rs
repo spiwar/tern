@@ -293,11 +293,16 @@ define_class!(
 		fn window_did_change_occlusion_state(&self, _notification: &NSNotification) {
 			// Frames paint nothing while the window is out of sight
 			// (`Host::visible`), so one coming into view needs a fresh frame.
+			// macOS marks windows occluded while their display sleeps and
+			// visible once the live display is ready, so the display link is
+			// rebuilt here: a link made for the discarded display object never
+			// fires again.
 			let view = self.ivars();
 			if view
 				.window()
 				.is_some_and(|window| window.occlusionState().contains(NSWindowOcclusionState::Visible))
 			{
+				view.rebuild_display_link();
 				view.request_frame();
 			}
 		}

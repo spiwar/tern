@@ -52,11 +52,13 @@ fn variable_blur(device: vec2f) -> vec4f {
 	let ratio_step = ratio * ratio;
 	var weight = 1.0;
 	var i = 1;
-	while (i <= radius) {
-		weight *= ratio;
-		ratio *= ratio_step;
-		var w = weight;
-		if interior {
+	// One loop per way of mapping a tap, so a tap in the middle of an upright
+	// region costs neither the plane's matrix nor the edge coverage.
+	if interior {
+		while (i <= radius) {
+			weight *= ratio;
+			ratio *= ratio_step;
+			var w = weight;
 			// A linear fetch between adjacent texels evaluates both Gaussian
 			// weights at once. Sparse taps aren't adjacent; keep them separate.
 			var distance = spacing * f32(i);
@@ -71,12 +73,27 @@ fn variable_blur(device: vec2f) -> vec4f {
 			let lo = textureSampleLevel(src, lin, (device + at - offset) * inv_size, 0.0);
 			let hi = textureSampleLevel(src, lin, (device + at + offset) * inv_size, 0.0);
 			sum += (lo + hi) * w;
-		} else {
-			let offset = step * f32(i);
-			sum += (spatial_sample_local_at(local.xy - offset, at) + spatial_sample_local_at(local.xy + offset, at)) * w;
+			weights += 2.0 * w;
+			i += 1;
 		}
-		weights += 2.0 * w;
-		i += 1;
+	} else if aligned {
+		while (i <= radius) {
+			weight *= ratio;
+			ratio *= ratio_step;
+			let offset = axis * (spacing * f32(i));
+			sum += (spatial_sample_at(device - offset, at) + spatial_sample_at(device + offset, at)) * weight;
+			weights += 2.0 * weight;
+			i += 1;
+		}
+	} else {
+		while (i <= radius) {
+			weight *= ratio;
+			ratio *= ratio_step;
+			let offset = step * f32(i);
+			sum += (spatial_sample_local_at(local.xy - offset, at) + spatial_sample_local_at(local.xy + offset, at)) * weight;
+			weights += 2.0 * weight;
+			i += 1;
+		}
 	}
 	return sum / max(weights, 1e-6);
 }

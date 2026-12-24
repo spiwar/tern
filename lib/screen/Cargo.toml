@@ -65,9 +65,10 @@ stencil-os.workspace = true
 x11rb.workspace = true
 zbus.workspace = true
 
-# The tests' stand-in for the session bus serves the portal peer to peer.
+# The tests' stand-in for the session bus serves the portal peer to peer, and
+# subscribes to a client's calls before it can miss one (`bus-impl`).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-zbus = { workspace = true, features = ["p2p"] }
+zbus = { workspace = true, features = ["bus-impl"] }
 
 [build-dependencies]
 prost-build.workspace = true

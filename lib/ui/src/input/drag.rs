@@ -9,7 +9,9 @@
 //! handler is the document's ([`InputState::drop_operation`]); the host
 //! passes it to the system. A drop reaches the target only when it accepted
 //! the drag; the target then gets its `DragLeave`, as it does when the drag
-//! leaves the window.
+//! leaves the window. When a redraw removed the target since the last move,
+//! the element now under the pointer is asked first, as if the drag had moved
+//! onto it.
 //!
 //! The document drags its own data out with [`Document::start_drag`]: the
 //! request waits in [`InputState`] for the host, and `DragEnd` reaches the
@@ -300,14 +302,25 @@ pub(super) fn leave(doc: &mut Document) -> bool {
 
 /// The drag was dropped with `op`: `Drop` at the target when it accepted
 /// the drag, then its `DragLeave`.
-pub(super) fn drop(doc: &mut Document, pos: gfx::Vec2, data: DragData, op: DropOp) -> bool {
+pub(super) fn drop(
+	doc: &mut Document,
+	hit: Option<NodeId>,
+	pos: gfx::Vec2,
+	data: DragData,
+	op: DropOp,
+) -> bool {
+	let mut ran = false;
+	if let Some(Dropping { target: Some(target), allowed, .. }) = doc.input.dropping
+		&& !(doc.contains(target) && doc.is_attached(target))
+	{
+		ran |= over(doc, hit, pos, allowed, Modifiers::default());
+	}
 	let Some(d) = doc.input.dropping.take() else {
-		return false;
+		return ran;
 	};
 	let Some(target) = d.target else {
-		return false;
+		return ran;
 	};
-	let mut ran = false;
 	if d.answer.is_some() {
 		let mut drop = event(EventKind::Drop, target, &d, pos, Modifiers::default());
 		drop.kinds = data.kinds();

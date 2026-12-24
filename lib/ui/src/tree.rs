@@ -4,7 +4,7 @@ use std::{
 	any::{Any, TypeId},
 	borrow::Cow,
 	cell::{Cell, RefCell},
-	collections::VecDeque,
+	collections::{VecDeque, hash_map::Entry},
 	ops::{Index, IndexMut},
 	rc::Rc,
 };
@@ -2644,17 +2644,20 @@ impl Document {
 		true
 	}
 
-	/// Drop pending pixels now. An uploaded image may be sampled anywhere,
-	/// not just under its owner: the next scene releases it and the renderer's
-	/// image epoch invalidates exactly the recordings that sampled it.
+	/// Forgets an image the renderer never took now, not at the next scene: a
+	/// page can replace its frame any number of times before the document
+	/// paints again. An uploaded image may be sampled anywhere, not just under
+	/// its owner: the next scene releases it and the renderer's image epoch
+	/// invalidates exactly the recordings that sampled it.
 	fn retire_image(&mut self, key: ImageKey) -> Option<NodeId> {
-		let entry = self.images.get_mut(&key)?;
-		self.paint.dirty |= entry.uploaded.is_some();
-		entry.pending = None;
-		#[cfg(target_os = "macos")]
-		{
-			entry.external = None;
+		let Entry::Occupied(mut entry) = self.images.entry(key) else {
+			return None;
+		};
+		if entry.get().uploaded.is_none() {
+			return entry.remove().owner;
 		}
+		self.paint.dirty = true;
+		let entry = entry.get_mut();
 		entry.size = [0, 0];
 		entry.owner.take()
 	}

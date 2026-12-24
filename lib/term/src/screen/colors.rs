@@ -221,12 +221,12 @@ impl Screen {
 
 /// The payload of an OSC sequence, after the first `;` (the code separator);
 /// lossily decoded, as the color protocols echo it back.
-fn osc_payload(osc: &Osc<'_>) -> String {
+fn osc_payload<'a>(osc: &Osc<'a>) -> std::borrow::Cow<'a, str> {
 	let payload = match osc.data.iter().position(|&byte| byte == b';') {
 		Some(index) => &osc.data[index + 1..],
 		None => &[][..],
 	};
-	String::from_utf8_lossy(payload).into_owned()
+	String::from_utf8_lossy(payload)
 }
 
 #[cfg(test)]

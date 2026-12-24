@@ -484,3 +484,296 @@ fn carly_outgoing_bubble_paints_an_opaque_contrast_safe_fill_in_both_appearances
 		assert!(contrast >= 4.5, "{appearance:?}: bubble contrast {contrast:.2}:1 < 4.5:1");
 	}
 }
+
+#[cfg(native)]
+#[test]
+fn lens_bar_selected_option_stays_legible_when_backdrop_flips() {
+	use stencil_ui::{
+		Retention, Tag,
+		color::Rgba,
+		css::{Keyword, Property},
+		gfx::{Gpu, Image, Rect, Renderer},
+		headless::{self, Phase},
+		input::{InputEvent, Modifiers, Pointer},
+	};
+
+	use super::Tern;
+	use crate::{
+		session::Session,
+		settings::{Settings, ThemePref},
+	};
+	fn rel_luma(c: Rgba) -> f32 {
+		let lin = |v: f32| {
+			let v = v.clamp(0.0, 1.0);
+			if v <= 0.04045 {
+				v / 12.92
+			} else {
+				((v + 0.055) / 1.055).powf(2.4)
+			}
+		};
+		0.2126 * lin(c.0[0]) + 0.7152 * lin(c.0[1]) + 0.0722 * lin(c.0[2])
+	}
+
+	fn over(fg: Rgba, bg: Rgba) -> Rgba {
+		let a = fg.a().clamp(0.0, 1.0);
+		Rgba::new(
+			fg.0[0] * a + bg.0[0] * (1.0 - a),
+			fg.0[1] * a + bg.0[1] * (1.0 - a),
+			fg.0[2] * a + bg.0[2] * (1.0 - a),
+			1.0,
+		)
+	}
+
+	fn contrast(fg: Rgba, bg: Rgba) -> f32 {
+		let l1 = rel_luma(fg);
+		let l2 = rel_luma(bg);
+		let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+		(hi + 0.05) / (lo + 0.05)
+	}
+
+	fn sample_rendered_pill(
+		frame: &Image,
+		pill: Rect,
+		under: Rgba,
+		expect_dark_text: bool,
+	) -> (Rgba, Rgba, f32) {
+		let x0 = (pill.x.ceil().max(0.0) as u32 + 2).min(frame.width);
+		let y0 = (pill.y.ceil().max(0.0) as u32 + 2).min(frame.height);
+		let x1 = ((pill.x + pill.w).floor().max(0.0) as u32)
+			.saturating_sub(2)
+			.min(frame.width);
+		let y1 = ((pill.y + pill.h).floor().max(0.0) as u32)
+			.saturating_sub(2)
+			.min(frame.height);
+		assert!(x1 > x0 + 4 && y1 > y0 + 2, "rendered pill rect too small: {pill:?}");
+		let mut samples = Vec::with_capacity(((x1 - x0) * (y1 - y0)) as usize);
+		for y in y0..y1 {
+			for x in x0..x1 {
+				samples.push(over(Rgba::from(frame.pixel(x, y)), under));
+			}
+		}
+		samples.sort_by(|a, b| rel_luma(*a).total_cmp(&rel_luma(*b)));
+		let bg = samples[samples.len() / 2];
+		let fg = if expect_dark_text {
+			samples[0]
+		} else {
+			*samples.last().unwrap()
+		};
+		(fg, bg, contrast(fg, bg))
+	}
+
+	let gpu = Gpu::new().expect("GPU");
+	let mut renderer = Renderer::new(&gpu);
+	let mut app = Tern::new(Session::new(
+		Settings { theme: ThemePref::Light, ..Settings::default() },
+		std::env::temp_dir(),
+		true,
+	));
+	stencil_kit::set_glass(&mut app.ui);
+	super::picker::sync_style(&mut app);
+	app.apply_theme(false);
+	app.ui.set_viewport(320.0, 200.0, 1.0);
+
+	// Hide default shell chrome so the translucent window clear lies directly
+	// under the fragment.
+	if let Ok(panels) = app.ui.query_all("#panel") {
+		for n in panels {
+			app.ui.style(n).set(Property::Display, Keyword::None);
+		}
+	}
+
+	let body = app.ui.body();
+	let region = app.ui.create(Tag::Div);
+	app.ui.add_class(region, "sf-region");
+	app.ui.add_class(region, "sf-main");
+	app.ui.set_retention(region, Retention::WINDOWED);
+	app.ui
+		.style(region)
+		.set(Property::Position, Keyword::Fixed)
+		.set(Property::Left, 20.0)
+		.set(Property::Top, 40.0)
+		.set(Property::Width, 260.0)
+		.set(Property::Height, 80.0);
+	app.ui.append(body, region);
+
+	// Paint solid test backdrops inside the same retained fragment so backdrop
+	// sensing reads them.
+	let plate = app.ui.create(Tag::Div);
+	app.ui
+		.style(plate)
+		.set(Property::Position, Keyword::Absolute)
+		.set(Property::Left, 0.0)
+		.set(Property::Top, 0.0)
+		.text(Property::Width, "100%")
+		.text(Property::Height, "100%")
+		.set(Property::Display, Keyword::None);
+	app.ui.append(region, plate);
+
+	let block = app.ui.create(Tag::Div);
+	app.ui.add_class(block, "sf");
+	app.ui.add_class(block, "sf-block");
+	app.ui.style(block).set(Property::MarginTop, 30.0);
+	app.ui.append(region, block);
+
+	let bar = app.ui.create(Tag::Div);
+	app.ui.add_class(bar, "sf-block-bar");
+	app.ui.append(block, bar);
+
+	let seg = app.ui.create(Tag::Div);
+	app.ui.add_class(seg, "sf-block-seg");
+	app.ui.append(bar, seg);
+
+	let opt_on = app.ui.create(Tag::Button);
+	app.ui.add_class(opt_on, "sf-block-opt");
+	app.ui.add_class(opt_on, "on");
+	app.ui.append_text(opt_on, "Native");
+	app.ui.append(seg, opt_on);
+
+	let opt_raw = app.ui.create(Tag::Button);
+	app.ui.add_class(opt_raw, "sf-block-opt");
+	app.ui.append_text(opt_raw, "Raw");
+	app.ui.append(seg, opt_raw);
+
+	let mdl = app.ui.create(Tag::Div);
+	app.ui.add_class(mdl, "mdl");
+	app.ui
+		.style(mdl)
+		.set(Property::Position, Keyword::Absolute)
+		.set(Property::Left, 0.0)
+		.set(Property::Bottom, 0.0)
+		.set(Property::Width, 80.0)
+		.set(Property::Height, 24.0)
+		.set(Property::Display, Keyword::None);
+	let mdl_ic = app.ui.create(Tag::Div);
+	app.ui.add_class(mdl_ic, "mdl-ic");
+	app.ui
+		.style(mdl_ic)
+		.set(Property::Width, 24.0)
+		.set(Property::Height, 24.0);
+	app.ui.append(mdl, mdl_ic);
+	app.ui.append(region, mdl);
+
+	app.ui.update(0.0);
+	let bar_center = app.ui.rect(bar).raw().center();
+	app.ui.handle_input(InputEvent::PointerMove {
+		x:       bar_center.x,
+		y:       bar_center.y,
+		pointer: Pointer::default(),
+		mods:    Modifiers::default(),
+	});
+
+	let mut now = 0.0;
+	let mut drive_sense = |app: &mut Tern| -> Image {
+		for _ in 0..3 {
+			now += 500.0;
+			app.ui.update(now);
+			let clear = app.ui.canvas_color();
+			app.ui.scene(&gpu, &mut renderer);
+			let (scene, glyphs) = app.ui.last_frame();
+			let _ = renderer.render_to_image(&gpu, scene, glyphs, 320, 200, 1.0, clear);
+			while headless::settle(Phase::Render) {}
+		}
+		now += 300.0;
+		app.ui.update(now);
+		let clear = app.ui.canvas_color();
+		app.ui.scene(&gpu, &mut renderer);
+		let (scene, glyphs) = app.ui.last_frame();
+		renderer.render_to_image(&gpu, scene, glyphs, 320, 200, 1.0, clear)
+	};
+
+	// 1) Translucent light glass window (windowed fragment over translucent
+	//    clear): must not flip dark.
+	let light_clear = app.ui.canvas_color();
+	assert!(
+		light_clear.a() < 1.0 && rel_luma(light_clear) > 0.7,
+		"light glass clear: {light_clear:?}"
+	);
+	let frame = drive_sense(&mut app);
+	assert!(
+		!app.ui.matches(bar, ":-stencil-backdrop-dark"),
+		"light glass window must not trigger :-stencil-backdrop-dark"
+	);
+	assert!(
+		app.ui.matches(bar, ":-stencil-backdrop-light"),
+		"light glass window should match :-stencil-backdrop-light"
+	);
+	let light_desktop = Rgba::new(light_clear.r(), light_clear.g(), light_clear.b(), 1.0);
+	let pill_rect = app.ui.rect(opt_on).raw();
+	let (fg, bg, c) = sample_rendered_pill(&frame, pill_rect, light_desktop, true);
+	assert!(rel_luma(bg) > 0.65, "light glass rendered pill bg should stay light: {bg:?}");
+	assert!(rel_luma(fg) < 0.25, "light glass rendered pill text should stay dark: {fg:?}");
+	assert!(c >= 4.5, "light glass rendered contrast={c:.2} (fg={fg:?}, bg={bg:?})");
+
+	// 2) Light theme over an actual black surface: flips dark, but active
+	//    segment stays light-on-dark.
+	app.ui
+		.style(plate)
+		.set(Property::Display, Keyword::Block)
+		.set(Property::BackgroundColor, Rgba::BLACK);
+	let frame = drive_sense(&mut app);
+	assert!(
+		app.ui.matches(bar, ":-stencil-backdrop-dark"),
+		"black plate under light theme must flip :-stencil-backdrop-dark"
+	);
+	let seg_bg = app
+		.ui
+		.node(seg)
+		.style()
+		.computed
+		.color(Property::BackgroundColor);
+	assert!(
+		seg_bg.0[0] > 0.8 && seg_bg.0[1] > 0.8 && seg_bg.0[2] > 0.8,
+		"flipped dark bar --fill-2 should use white ink wash: {seg_bg:?}"
+	);
+	let pill_rect = app.ui.rect(opt_on).raw();
+	let (fg, bg, c) = sample_rendered_pill(&frame, pill_rect, Rgba::BLACK, false);
+	assert!(rel_luma(bg) < 0.25, "flipped dark rendered pill bg should stay dark: {bg:?}");
+	assert!(rel_luma(fg) > 0.6, "flipped dark rendered pill text should stay light: {fg:?}");
+	assert!(c >= 4.5, "flipped dark rendered contrast={c:.2} (fg={fg:?}, bg={bg:?})");
+
+	// 3) Dark theme over a white surface: flips light, and active segment uses
+	//    dark-on-light contrast.
+	app.session.settings.theme = ThemePref::Dark;
+	app.apply_theme(false);
+	super::picker::sync_style(&mut app);
+	app.ui
+		.style(plate)
+		.set(Property::BackgroundColor, Rgba::WHITE);
+	let frame = drive_sense(&mut app);
+	assert!(
+		app.ui.matches(bar, ":-stencil-backdrop-light")
+			&& !app.ui.matches(bar, ":-stencil-backdrop-dark"),
+		"white plate under dark theme must flip :-stencil-backdrop-light"
+	);
+	let pill_rect = app.ui.rect(opt_on).raw();
+	let (fg, bg, c) = sample_rendered_pill(&frame, pill_rect, Rgba::WHITE, true);
+	assert!(rel_luma(bg) > 0.65, "flipped light rendered pill bg should stay light: {bg:?}");
+	assert!(rel_luma(fg) < 0.25, "flipped light rendered pill text should stay dark: {fg:?}");
+	assert!(c >= 4.5, "flipped light rendered contrast={c:.2} (fg={fg:?}, bg={bg:?})");
+
+	// 4) Shadow-only backdrop-sensed surface (.mdl) keeps the theme's own
+	//    --fill-2 ink wash instead of flipping to white when crossing dark.
+	app.session.settings.theme = ThemePref::Light;
+	app.apply_theme(false);
+	super::picker::sync_style(&mut app);
+	app.ui
+		.style(plate)
+		.set(Property::BackgroundColor, Rgba::BLACK);
+	app.ui.style(mdl).set(Property::Display, Keyword::Flex);
+	let _ = drive_sense(&mut app);
+	assert!(
+		app.ui.matches(mdl, ":-stencil-backdrop-dark"),
+		".mdl over black plate should still match :-stencil-backdrop-dark for busy/dark shadow"
+	);
+	let mdl_ic_bg = app
+		.ui
+		.node(mdl_ic)
+		.style()
+		.computed
+		.color(Property::BackgroundColor);
+	assert!(
+		mdl_ic_bg.a() > 0.0 && mdl_ic_bg.r() < 0.3 && mdl_ic_bg.g() < 0.3 && mdl_ic_bg.b() < 0.3,
+		".mdl-ic must keep light theme dark-ink --fill-2 wash instead of flipping white: \
+		 {mdl_ic_bg:?}"
+	);
+}

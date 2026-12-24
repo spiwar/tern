@@ -51,7 +51,7 @@ impl App {
 		// Gemini, Qwen and OpenCode answer with the legacy `models` state.
 		if matches!(
 			request.what,
-			Pending::New(..) | Pending::Load(_) | Pending::Resume(_) | Pending::Fork
+			Pending::New(..) | Pending::Load(_) | Pending::Resume(_) | Pending::Fork(_)
 		) && let Some(models) = legacy::Models::from_response(&result)
 		{
 			self.session.legacy = Some(models);
@@ -172,7 +172,7 @@ impl App {
 					Err(err) => self.reopen_failed(&id, |app| app.malformed(request.method, &err)),
 				}
 			},
-			Pending::Fork => match serde_json::from_value::<acp::ForkSessionResponse>(result) {
+			Pending::Fork(_) => match serde_json::from_value::<acp::ForkSessionResponse>(result) {
 				Ok(r) if self.agent.caps().is_some_and(|c| c.load_session) => self.reopen(r.session_id),
 				Ok(r) => {
 					self.transcript.forget_rewind_context();
@@ -321,7 +321,7 @@ impl App {
 				}
 				self.end_turn(ui, End::Failed { code: err.code, message: err.message });
 			},
-			Pending::New(..) | Pending::Load(_) | Pending::Resume(_) | Pending::Fork if auth => {
+			Pending::New(..) | Pending::Load(_) | Pending::Resume(_) | Pending::Fork(_) if auth => {
 				self.sign_in.retry = Some(request);
 				self.open_auth_for(&err, need);
 			},
@@ -330,9 +330,15 @@ impl App {
 					self.reopen_failed(&id, |app| app.session_error(err));
 				}
 			},
-			Pending::New(..) | Pending::Fork => {
+			// Antigravity won't fork a session that has run subagents, for one.
+			// The rewind goes on without the agent's own cut.
+			Pending::Fork(Some(keep)) => {
+				tracing::debug!(code = err.code, message = %err.message, "a cut was refused");
+				self.new_session_with_prefix(keep);
+			},
+			Pending::New(..) | Pending::Fork(None) => {
 				self.session_error(err);
-				if self.session.id.is_none() && matches!(request.what, Pending::Fork) {
+				if self.session.id.is_none() && matches!(request.what, Pending::Fork(_)) {
 					self.new_session();
 				}
 			},
@@ -386,7 +392,7 @@ impl App {
 		match request.what {
 			Pending::Prompt(_) if !self.prompting() => self.end_turn(ui, End::Interrupted),
 			Pending::Load(id) | Pending::Resume(id) => self.reopen_failed(&id, |_| {}),
-			Pending::New(..) | Pending::Fork if self.session.id.is_none() => {
+			Pending::New(..) | Pending::Fork(_) if self.session.id.is_none() => {
 				self.transcript.notice(
 					Tone::Info,
 					stencil_i18n::tr!("app_answers.stopped_opening_the_session_new_starts_one")

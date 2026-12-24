@@ -25,6 +25,9 @@ RestartPreventExitStatus=2
 # (they are close-on-exec), so a restart listens again at once.
 KillMode=process
 TimeoutStopSec=10
+# When the kernel's OOM killer ends a program in a shell, this service goes on.
+# The default, stop, would restart it and drop every connection.
+OOMPolicy=continue
 
 [Install]
 # A user's manager starts default.target (multi-user.target is the

@@ -330,6 +330,55 @@
 		--modal-shadow: var(--modal-shadow-busy);
 	}
 
+	/* small glass that flips against the theme's scheme rebinds its ink washes and
+	   lifted selection fill to its own color-scheme instead of inheriting the root
+	   theme's single-scheme ink; scoped to surfaces that adopt the sensed scheme so
+	   shadow-only sensed surfaces like `.mdl` keep their theme-derived washes */
+	:where(:scope.tn-themed:not([data-theme='dark']))
+		:where(
+			.sf-block-bar,
+			.sf-folded .sf-col[data-role^='omp.editor'],
+			.pk-sbar,
+			.find-bar,
+			.fold .tv-chip-pill,
+			.tv-step,
+			.ed.touch > .ed-bar,
+			.ed-cmp-foot,
+			.fb-spill,
+			.fb-fab,
+			.fb-selbar,
+			.cy-pill,
+			.kp-cm-pill,
+			.kp-thumb
+		):where(:-stencil-backdrop-dark),
+	:where(:scope.tn-themed.lay-float:not([data-theme='dark']))
+		:where(.tb-in):where(:-stencil-backdrop-dark),
+	:where(:scope.tn-themed[data-theme='dark'])
+		:where(
+			.sf-block-bar,
+			.sf-folded .sf-col[data-role^='omp.editor'],
+			.pk-sbar,
+			.find-bar,
+			.fold .tv-chip-pill,
+			.tv-step,
+			.ed.touch > .ed-bar,
+			.ed-cmp-foot,
+			.fb-spill,
+			.fb-fab,
+			.fb-selbar,
+			.cy-pill,
+			.kp-cm-pill,
+			.kp-thumb
+		):where(:-stencil-backdrop-light),
+	:where(:scope.tn-themed.lay-float[data-theme='dark'])
+		:where(.tb-in):where(:-stencil-backdrop-light) {
+		--fill-1: light-dark(rgb(0 0 0/3%), rgb(255 255 255/3%));
+		--fill-2: light-dark(rgb(0 0 0/6%), rgb(255 255 255/6%));
+		--fill-3: light-dark(rgb(0 0 0/10%), rgb(255 255 255/10%));
+		--fill-4: light-dark(rgb(0 0 0/15%), rgb(255 255 255/15%));
+		--sel-bg: light-dark(#ffffff, rgb(255 255 255/10%));
+	}
+
 	/* a window out of focus recedes: what floats on the shared glass frosts, as Apple's glass shifts
    its appearance when its window loses focus (view/window.rs sets `inactive`) */
 	:scope.tn-themed.inactive {

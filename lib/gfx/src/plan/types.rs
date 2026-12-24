@@ -42,7 +42,8 @@ pub(super) enum Seg {
 }
 
 /// Appends draw `range` to `draws`, extending the last draw when compatible;
-/// `bounds` (its instances' extent) widens the draw's.
+/// `bounds` (its instances' extent) widens the draw's. Unknown bounds
+/// ([`measured`]) stay so: a union would drop their NaNs.
 pub(super) fn append_draw(
 	draws: &mut Vec<Draw>,
 	pipe: Pipe,
@@ -60,7 +61,13 @@ pub(super) fn append_draw(
 		&& (last.tex == tex || tex == Tex::Dummy || last.tex == Tex::Dummy)
 	{
 		last.range.end = range.end;
-		last.bounds = last.bounds.union(&bounds);
+		if measured(&last.bounds) {
+			last.bounds = if measured(&bounds) {
+				last.bounds.union(&bounds)
+			} else {
+				bounds
+			};
+		}
 		if last.tex == Tex::Dummy {
 			last.tex = tex;
 		}
@@ -469,7 +476,10 @@ pub(super) struct BackdropJob {
 	pub(super) tex_origin:   Vec2,
 	/// The punch and the composite sampling the result (`Canvas::comps`),
 	/// pointed at its atlas slot once packed.
-	pub(super) comps:        [usize; 2],
+	pub(super) comps:        Range<usize>,
+	/// Glass seeding its raster with the result: the raster's draw of it,
+	/// pointed at the slot like `comps`.
+	pub(super) seed:         Option<(usize, SeedSpace)>,
 	/// In a see-through parent, the draws composing what lies under the
 	/// region (parent logical px); `None` reads the parent's target.
 	pub(super) draws:        Option<Vec<Draw>>,
@@ -477,6 +487,9 @@ pub(super) struct BackdropJob {
 	pub(super) space:        DispSpace,
 	/// The region's geometry when its filters hold glass.
 	pub(super) glass:        Option<GlassShape>,
+	/// How far past `region` (texels per axis) the result is sampled;
+	/// `None`: anywhere in its slot.
+	pub(super) reach:        Option<[u32; 2]>,
 	/// The layer's backdrop sense request, reduced where the batch runs.
 	pub(super) sense:        Option<Ticket>,
 	/// Unfiltered sense request in parent texels `[x0, y0, x1, y1]`.
@@ -486,6 +499,46 @@ pub(super) struct BackdropJob {
 	/// (`v2`, `v3`) is filled in once the batch is packed; the pass runs
 	/// right after the batch's.
 	pub(super) vibrant:      Option<(usize, Op)>,
+}
+
+/// Where seeded glass's local px lie in its parent: local px `p` lands at
+/// parent device px `p·scale + shift`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SeedSpace {
+	pub(super) scale: Vec2,
+	pub(super) shift: Vec2,
+}
+
+impl SeedSpace {
+	/// `rect` (parent device px) in the glass's local px.
+	pub(super) fn local(self, rect: Rect) -> Rect {
+		let origin = (rect.origin() - self.shift) / self.scale;
+		Rect::new(origin.x, origin.y, rect.w / self.scale.x, rect.h / self.scale.y)
+	}
+}
+
+impl BackdropJob {
+	/// The texels of its filtered extent that are sampled, `[x, y, w, h]`:
+	/// the region and `reach` around it. All of it where the extent was cut
+	/// to fit a texture and holds none of those.
+	pub(super) fn sampled(&self) -> [u32; 4] {
+		let whole = [0, 0, self.ext[0], self.ext[1]];
+		let Some(reach) = self.reach else {
+			return whole;
+		};
+		let [(x, w), (y, h)] = [0, 1].map(|i| {
+			let lo = self.margin.saturating_sub(reach[i]).min(self.ext[i]);
+			let hi = (self.margin + self.region[i + 2])
+				.saturating_add(reach[i])
+				.min(self.ext[i]);
+			(lo, hi - lo)
+		});
+		if w == 0 || h == 0 {
+			whole
+		} else {
+			[x, y, w, h]
+		}
+	}
 }
 
 /// Backdrop jobs sharing one filter chain, filtered together in one atlas.
@@ -684,6 +737,9 @@ pub(super) struct Surf {
 	/// A destination-reading blend has written this surface. A backdrop
 	/// filter must read its pixels, not just replay its instanced draws.
 	pub(super) blended:       bool,
+	/// Cleared to an opaque color, and nothing drawn since can have lowered a
+	/// pixel's alpha.
+	pub(super) opaque_pixels: bool,
 	/// Backdrop recomputation waiting to be flushed.
 	pub(super) batch:         Option<BackdropBatch>,
 	/// The current command left glyphs out for want of atlas room.
@@ -700,6 +756,16 @@ impl Surf {
 		let lo = (rect.origin() - self.origin) * self.scale;
 		let hi = (rect.max() - self.origin) * self.scale;
 		lo.fract() == Vec2::ZERO && hi.fract() == Vec2::ZERO
+	}
+
+	/// [`Self::pixel_aligned`] within 2e-3 device px: `n / scale * scale`
+	/// misses `n` by a rounding at scales like 3. Bilinear reads that far off
+	/// their texel centers change by less than half of an 8-bit step.
+	pub(super) fn near_pixel_aligned(&self, rect: Rect) -> bool {
+		let lo = (rect.origin() - self.origin) * self.scale;
+		let hi = (rect.max() - self.origin) * self.scale;
+		(lo - lo.round()).abs().cmple(Vec2::splat(2e-3)).all()
+			&& (hi - hi.round()).abs().cmple(Vec2::splat(2e-3)).all()
 	}
 
 	/// An identity-filter raster can disappear only if its resolved pixels land

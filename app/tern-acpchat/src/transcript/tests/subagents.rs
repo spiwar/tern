@@ -758,11 +758,8 @@ fn a_generated_image_uploads_a_local_file_else_links_its_path() {
 
 #[test]
 fn a_live_image_read_shows_the_file_it_read() {
-	// A 1×1 PNG on disk; the agent sends the model its own re-encoding.
-	let png = stencil_encoding::base64::decode_forgiving(
-		b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
-	)
-	.expect("base64");
+	// On disk; the agent sends the model its own re-encoding.
+	let png = pixel();
 	let dir = std::env::temp_dir().join(format!("acpchat-read-{}", std::process::id()));
 	std::fs::create_dir_all(&dir).expect("create the dir");
 	let (good, bad) = (dir.join("logo.png"), dir.join("broken.png"));
@@ -792,6 +789,47 @@ fn a_live_image_read_shows_the_file_it_read() {
 	assert_eq!(uploads, [copy.clone(), (png, "image/png".to_owned()), copy]);
 	assert_eq!(t.tool("r1").expect("r1").images, [(0, "b2".to_owned())]);
 	assert_eq!(t.tool("r2").expect("r2").images, [(0, "b3".to_owned())]);
+}
+
+/// Antigravity shows its model a picture without sending it.
+#[test]
+fn a_live_antigravity_read_shows_the_picture_it_only_mentions() {
+	let dir = tempfile::tempdir().expect("dir");
+	let read = |id: &str, name: &str, bytes: &[u8], answer: &str| {
+		let path = dir.path().join(name);
+		std::fs::write(&path, bytes).expect("write the file");
+		serde_json::from_value::<acp::SessionUpdate>(json!({"sessionUpdate":"tool_call_update",
+			"toolCallId":id,"name":"read_file","kind":"read","title":format!("File {name}"),
+			"status":"completed","locations":[{"path":path}],"rawInput":{"Path":path},"rawOutput":answer,
+			"content":[{"type":"content","content":{"type":"text","text":answer}}]}))
+		.expect("valid update")
+	};
+	let looked = "Showing binary file of type image/png (MediaResolution=high)";
+	let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+	let updates = [
+		read("picture", "shot.png", &pixel(), looked),
+		read("broken", "broken.png", b"not a png", looked),
+		read("source", "icon.svg", svg, "Showing lines 1-1 of 1\n<svg/>"),
+	];
+	let mut uploads = Vec::new();
+	let mut blob = |bytes: Vec<u8>, mime: &str| {
+		uploads.push((bytes, mime.to_owned()));
+		Some(format!("b{}", uploads.len()))
+	};
+	let mut replayed = Transcript::new();
+	let mut live = Transcript::new();
+	live.submit("look", 0, 1_000);
+	for update in updates {
+		// The file may have changed since a replayed read.
+		replayed.apply(update.clone(), 500, &mut blob);
+		live.apply(update, 1_100, &mut blob);
+	}
+	assert_eq!(uploads, [(pixel(), "image/png".to_owned())]);
+	let images = |t: &Transcript, id: &str| t.tool(id).expect(id).images.clone();
+	assert_eq!(images(&live, "picture"), [(0, "b1".to_owned())]);
+	for (t, id) in [(&replayed, "picture"), (&live, "broken"), (&live, "source")] {
+		assert!(images(t, id).is_empty(), "{id} keeps its text");
+	}
 }
 
 #[test]
@@ -1180,6 +1218,63 @@ fn native_children_share_neither_tool_ids_nor_folds_and_keep_their_own_message_o
 	t.forget_observed();
 	assert!(t.observed().next().is_none());
 	assert!(!thread(&mut t, "A", said("Late"), 1600));
+}
+
+#[test]
+fn a_childs_thoughts_are_sections_like_the_main_chats() {
+	let mut t = Transcript::new();
+	t.submit("Investigate", 0, 1000);
+	apply(&mut t, subagent_update("A", json!({"title":"Worker"})), 1100);
+	let cx = Context {
+		cwd:      Path::new("/w"),
+		now:      9000,
+		terminal: &|_| None,
+		name:     "Agent",
+		version:  "",
+		logo:     None,
+	};
+	let mut main = Main::child(t.observed().next().unwrap());
+	let mut parts = |t: &Transcript| -> Vec<Value> {
+		let root = main.child_nodes(t.observed().next().unwrap(), &cx);
+		let parts = root.child_nodes().iter().map(|part| {
+			let Some(section) = find(part, "section") else {
+				return json!(part.props()["role"]);
+			};
+			let p = section.props();
+			let text = &find(section, "md").unwrap().props()["text"];
+			let answer = part.child_nodes().get(1).map(|md| &md.props()["text"]);
+			json!([part.props()["at"], p["role"], p["collapsed"], p.get("took"), text, answer])
+		});
+		parts.collect()
+	};
+	let thought = |text| chunk("agent_thought_chunk", text, None);
+	thread(&mut t, "A", thought("Look at "), 2000);
+	thread(&mut t, "A", thought("the parser."), 3000);
+	let live = json!([2000, "omp.thinking.live", false, null, "Look at the parser.", null]);
+	assert_eq!(parts(&t), [live]);
+
+	let read = json!({"sessionUpdate":"tool_call","toolCallId":"read","kind":"read",
+		"title":"parser.rs","status":"completed"});
+	thread(&mut t, "A", read, 6000);
+	thread(&mut t, "A", thought("It is fine."), 7000);
+	thread(&mut t, "A", said("Done."), 7500);
+	thread(&mut t, "A", thought("Anything else?"), 8000);
+	let idle = json!({"state":{"state":"idle","stopReason":"end_turn"}});
+	apply(&mut t, subagent_update("A", idle), 8500);
+	assert_eq!(parts(&t), [
+		json!([2000, "omp.thinking", true, 4000, "Look at the parser.", null]),
+		json!("omp.tool.read"),
+		json!([7000, "omp.thinking", true, 500, "It is fine.", "Done."]),
+		// No part followed to tell when it ended.
+		json!([8000, "omp.thinking", true, null, "Anything else?", null]),
+	]);
+
+	// Running again, it thinks anew: the old thought stays as it ended.
+	apply(&mut t, subagent_update("A", json!({"state":{"state":"running"}})), 20_000);
+	thread(&mut t, "A", thought("One more look."), 21_000);
+	let all = parts(&t);
+	assert_eq!(all[3], json!([8000, "omp.thinking", true, null, "Anything else?", null]));
+	assert_eq!(all[4], json!([21_000, "omp.thinking.live", false, null, "One more look.", null]));
 }
 
 #[test]

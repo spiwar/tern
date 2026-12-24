@@ -2203,7 +2203,10 @@ fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool 
 			drag::over(doc, target, gfx::Vec2::new(x, y), allowed, mods)
 		},
 		InputEvent::DragLeave => drag::leave(doc),
-		InputEvent::Drop { x, y, data, op } => drag::drop(doc, gfx::Vec2::new(x, y), data, op),
+		InputEvent::Drop { x, y, data, op } => {
+			let target = hit(doc, x, y);
+			drag::drop(doc, target, gfx::Vec2::new(x, y), data, op)
+		},
 		InputEvent::DragEnd(op) => drag::end(doc, op),
 	};
 	finish(doc, handled)

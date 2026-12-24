@@ -421,10 +421,10 @@ pub fn vitals(host: HostId, sample: &stencil_procs::Vitals) {
 }
 
 /// Records a usage run's outcome.
-pub fn usage(outcome: &Result<crate::usage::Report, String>) {
+pub fn usage(outcome: &Result<crate::usage::Report, crate::daemon::omp::OmpFailure>) {
 	local(|| match outcome {
 		Ok(report) => json!({ "kind": "usage", "debug": format!("{report:?}") }),
-		Err(why) => json!({ "kind": "usage", "failed": why }),
+		Err(why) => json!({ "kind": "usage", "failed": crate::usage::why(why) }),
 	});
 }
 

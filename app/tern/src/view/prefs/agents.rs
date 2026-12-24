@@ -27,9 +27,9 @@ use stencil_kit::{
 };
 #[cfg(desktop)]
 use stencil_kit::{Switch, SwitchAction, prefs::actions};
-use stencil_ui::{Document, EventKind, Tag, ui};
 #[cfg(desktop)]
-use stencil_ui::{Event, NodeId};
+use stencil_ui::Event;
+use stencil_ui::{Document, EventKind, NodeId, Tag, ui};
 use tern_icons::Icon;
 use tern_surface::Chat;
 
@@ -38,8 +38,8 @@ use super::{At, TernPrefsModel};
 use crate::settings::agents::{CustomAgent, McpServer};
 use crate::{
 	settings::{
-		AgentPlacement, DEFAULT_AGENT, MAX_HIBERNATE_IDLE_MINUTES, MAX_HIBERNATE_RSS_MB,
-		THOUGHT_LINES_RANGE,
+		AgentPlacement, DEFAULT_AGENT, HibernateSettings, MAX_HIBERNATE_IDLE_MINUTES,
+		MAX_HIBERNATE_RSS_MB, THOUGHT_LINES_RANGE,
 		agents::{AgentSettings, McpTransport},
 	},
 	view::{commands::Command, keymap::command_label as key, menus},
@@ -60,7 +60,7 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 	#[cfg(desktop)]
 	live_voice(doc, prefs, model);
 	notifications(doc, prefs, model);
-	hibernation(doc, prefs, model);
+	hibernation(doc, prefs, model, cfg!(wasm));
 	#[cfg(desktop)]
 	acp_chats(doc, prefs, model);
 	#[cfg(desktop)]
@@ -407,14 +407,33 @@ fn chat(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	);
 }
 
-/// Hibernation, an experimental opt-in: the switch turning it on, and while
-/// it is on how long an idle pane's program runs, hidden or in sight but
-/// unfocused, before its daemon freezes its screen and stops it, the memory
-/// it must hold first, whether typing in a hibernated chat starts waking
-/// its agent, and whether a daemon restart leaves inactive tabs' panes
-/// asleep ([`crate::settings::HibernateSettings`]).
-fn hibernation(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
+/// Browsers save preferences in local storage, not on the daemon's machine.
+/// Only Wake on typing belongs to the viewer, independent of whether the
+/// browser's saved copy of the host switch is on.
+fn hibernation(
+	doc: &mut Document,
+	prefs: kit::Prefs,
+	model: &mut TernPrefsModel,
+	viewer_only: bool,
+) {
+	let supported = match model.remote_host {
+		None => HibernateSettings::supported_on(std::env::consts::OS),
+		Some(id) => model
+			.hosts
+			.iter()
+			.find(|h| h.id == id)
+			.and_then(|h| h.service.as_ref())
+			.and_then(|s| s.target.split_once('-'))
+			.is_some_and(|(os, _)| HibernateSettings::supported_on(os)),
+	};
+	if !viewer_only && !supported {
+		return;
+	}
 	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.agents.hibernation"));
+	if viewer_only {
+		wake_on_type(doc, prefs, model, sec);
+		return;
+	}
 	switch(
 		doc,
 		prefs,
@@ -470,16 +489,7 @@ fn hibernation(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel
 		|s, v| s.hibernate.min_rss_mb = u32::try_from(v).unwrap_or(0),
 		Steps::new(0, i64::from(MAX_HIBERNATE_RSS_MB), 50).unit(stencil_i18n::tr!("prefs.units.mib")),
 	);
-	switch(
-		doc,
-		prefs,
-		model,
-		sec,
-		&stencil_i18n::tr!("prefs.agents.wake_on_type"),
-		&stencil_i18n::tr!("prefs.agents.wake_on_type_detail"),
-		|s| s.hibernate.wake_on_type,
-		|s, v| s.hibernate.wake_on_type = v,
-	);
+	wake_on_type(doc, prefs, model, sec);
 	switch(
 		doc,
 		prefs,
@@ -489,6 +499,19 @@ fn hibernation(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel
 		&stencil_i18n::tr!("prefs.agents.lazy_restore_detail"),
 		|s| s.hibernate.lazy_restore,
 		|s, v| s.hibernate.lazy_restore = v,
+	);
+}
+
+fn wake_on_type(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel, sec: NodeId) {
+	switch(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.wake_on_type"),
+		&stencil_i18n::tr!("prefs.agents.wake_on_type_detail"),
+		|s| s.hibernate.wake_on_type,
+		|s, v| s.hibernate.wake_on_type = v,
 	);
 }
 
@@ -1440,6 +1463,74 @@ fn join_args(args: &[String]) -> String {
 #[cfg(all(test, desktop))]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_browser_can_reenable_wake_on_typing_without_editing_the_host() {
+		use crate::{session::Session, settings::Settings, view::Tern};
+
+		for enabled in [false, true] {
+			let mut settings = Settings::default();
+			settings.hibernate.enabled = enabled;
+			settings.hibernate.wake_on_type = false;
+			let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+			let prefs = app.prefs.kit;
+			{
+				let mut model = app.prefs.model.borrow_mut();
+				model.settings.clone_from(&app.session.settings);
+				hibernation(&mut app.ui, prefs, &mut model, true);
+			}
+			let page = prefs.target(&app.ui);
+			let rows = app.ui.query_all_in(page, ".pf-row").unwrap();
+			let [row] = rows.as_slice() else {
+				panic!("expected only the viewer setting")
+			};
+			let toggle = app.ui.query_all_in(*row, "[role=switch]").unwrap()[0];
+			app.ui.click(toggle);
+			app.drain_deferred();
+			assert!(app.session.settings.hibernate.wake_on_type);
+			assert_eq!(app.session.settings.hibernate.enabled, enabled);
+		}
+	}
+
+	#[test]
+	fn hibernation_follows_the_focused_tabs_host() {
+		use crate::{
+			daemon::remote::Service,
+			session::Session,
+			settings::Settings,
+			view::{Tern, prefs},
+		};
+
+		#[cfg(windows)]
+		stencil_platform::set_app_identity(<Tern as stencil_window::App>::identity());
+		let mut settings = Settings::default();
+		settings.hibernate.enabled = true;
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		prefs::open(&mut app, Some(prefs::Page::Agents));
+		let shown = |app: &Tern, expected: bool| {
+			let text = app.ui.text_content(app.prefs.kit.target(&app.ui));
+			assert!(text.contains(stencil_i18n::tr!("prefs.agents.notifications").as_ref()));
+			for label in [
+				stencil_i18n::tr!("prefs.agents.hibernation"),
+				stencil_i18n::tr!("prefs.agents.hibernate_enabled"),
+			] {
+				assert_eq!(text.contains(label.as_ref()), expected, "{label}");
+			}
+		};
+		let local = cfg!(any(target_os = "macos", target_os = "linux"));
+		shown(&app, local);
+
+		let host = app.session.stage_host("me@devbox").unwrap();
+		app.session.new_space_on(host, None);
+		for (target, expected) in
+			[("linux-musl-x86_64", true), ("windows-arm64", false), ("macos-arm64", true), ("", false)]
+		{
+			app.session
+				.set_host_service(host, Service { target: target.into(), ..Service::default() });
+			app.render();
+			shown(&app, expected);
+		}
+	}
 
 	#[test]
 	fn arguments_split_on_whitespace_keeping_quoted_runs() {

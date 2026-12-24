@@ -238,11 +238,10 @@
 		margin: calc(0.5 * var(--sf-lh)) 0;
 	}
 	/* a table wider than the text scrolls sideways under its first column, which stays: once anything
-	   is under it, it covers it with the pane's fill (at rest the pane shows through, whatever paints
-	   it); while columns hide past the right edge, that edge fades. Both timelines are inactive while
-	   everything fits */
+	   is under it, it takes the composer's veil and masks out what scrolls there, so a glass window
+	   shows through (at rest the pane does, whatever paints it); while columns hide past the right
+	   edge, that edge fades. Both timelines are inactive while everything fits */
 	.sf-md .md .tbl {
-		--tbl-bg: var(--bg-3);
 		margin: 12px 0;
 		/* Keep the pinned column above its neighbours, inside the table. */
 		isolation: isolate;
@@ -268,7 +267,9 @@
 @keyframes sf-tbl-pin {
 	1%,
 	to {
-		background-color: var(--tbl-bg);
+		background-color: var(--composer-face);
+		/* not the composer's blur: under the veil it looks the same and costs a blur pass per row */
+		backdrop-filter: opacity(0);
 		box-shadow: 1px 0 0 var(--l1);
 	}
 }
@@ -277,6 +278,11 @@
 	from,
 	96% {
 		mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent);
+	}
+	/* opaque, never `none`: the mask makes the table the backdrop root, so the pinned column's
+	   knockout (sf-tbl-pin) erases the table's columns and not the pane behind them */
+	to {
+		mask-image: linear-gradient(90deg, #000 calc(100% - 32px), #000);
 	}
 }
 
@@ -304,7 +310,11 @@
 		font-size: inherit;
 		line-height: inherit;
 		-stencil-table-break: 16em;
-		-stencil-table-floor: min(14em, 45%);
+		/* prose never reads narrower than this: the table scrolls instead */
+		-stencil-table-floor: min(22em, 45%);
+		/* what prose gets before other columns unwrap, and any column once the table scrolls: with the
+		   floor of the pinned column it fills the view */
+		-stencil-table-measure: min(28em, 55%);
 	}
 	/* cells keep their words whole: `anywhere` (from .md) drops a column's min-content to one letter, so auto
 	   layout split "Before" to fund the wide column. `break-word` breaks only a word longer than 16em (an
@@ -312,7 +322,7 @@
 	   while the prose beside it is squeezed to a word a line and the table scrolls */
 	.sf-md .md th,
 	.sf-md .md td {
-		padding: 3px 16px 3px 0;
+		padding: 6px 12px;
 		background: none;
 		border-bottom: 1px solid var(--l1);
 		overflow-wrap: break-word;

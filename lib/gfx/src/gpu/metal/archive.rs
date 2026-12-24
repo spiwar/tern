@@ -86,6 +86,12 @@ impl Identity {
 	fn key(&self) -> Key {
 		Key::new("mtlar", &(self, FORMAT))
 	}
+
+	/// On the M4 with macOS 15.2 (24C101) Metal can segfault serializing
+	/// even the first archive. Match the build, not the localized OS name.
+	fn can_save(&self) -> bool {
+		!(self.device == "Apple M4" && self.os.contains("24C101"))
+	}
 }
 
 /// The size of the archive file at `path` when it is one to open: there,
@@ -164,11 +170,13 @@ pub(super) struct Archive {
 	/// What [`Self::save`] leaves while Metal writes the archive: one found
 	/// at open names a launch that died there.
 	mark:    PathBuf,
+	/// Metal can safely serialize on this device and OS build.
+	writes:  bool,
 	/// Bytes of the file the launch started from (0: none).
 	loaded:  u64,
 	/// Pipelines found in the archive.
 	hits:    AtomicU64,
-	/// Pipelines compiled on a miss (queued for addition to the archive).
+	/// Pipelines compiled on a miss (queued for addition when writable).
 	missed:  AtomicU64,
 	/// Pipelines added to the archive.
 	added:   AtomicU64,
@@ -231,6 +239,14 @@ impl Archive {
 			);
 			return None;
 		}
+		let writes = identity.can_save();
+		if !writes {
+			tracing::warn!(
+				device = %identity.device,
+				os = %identity.os,
+				"skipping unsafe metal binary archive writes"
+			);
+		}
 		let mut loaded = kept(&path, MAX_BYTES).unwrap_or(0);
 		let desc = MTLBinaryArchiveDescriptor::new();
 		if loaded > 0 {
@@ -268,6 +284,7 @@ impl Archive {
 			adding: AtomicBool::new(false),
 			path,
 			mark,
+			writes,
 			loaded,
 			hits: AtomicU64::new(0),
 			missed: AtomicU64::new(0),
@@ -312,7 +329,9 @@ impl Archive {
 		self.took(start.elapsed());
 		let state = state?;
 		self.missed.fetch_add(1, Ordering::Relaxed);
-		self.enqueue_add(desc);
+		if self.writes {
+			self.enqueue_add(desc);
+		}
 		Ok(state)
 	}
 
@@ -396,7 +415,7 @@ impl Archive {
 		if due.log {
 			self.log();
 		}
-		if !due.save || self.saving.swap(true, Ordering::AcqRel) {
+		if !due.save || !self.writes || self.saving.swap(true, Ordering::AcqRel) {
 			return;
 		}
 		settle.saving(missed);
@@ -429,6 +448,9 @@ impl Archive {
 	/// ([`Self::mark`]); a failure is logged and the pipelines are compiled
 	/// again next launch.
 	fn save(&self) {
+		if !self.writes {
+			return;
+		}
 		let _span = tracing::debug_span!("metal_binary_archive_save").entered();
 		let tmp = self
 			.path
@@ -616,6 +638,21 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn the_m4_skips_serialization_only_on_the_affected_build() {
+		let mut identity = Identity {
+			device: "Apple M4".into(),
+			os:     "Version 15.2 (Build 24C101)".into(),
+			msl:    0x30002,
+		};
+		assert!(!identity.can_save());
+		identity.device = "Apple M3".into();
+		assert!(identity.can_save());
+		identity.device = "Apple M4".into();
+		identity.os = "Version 15.3 (Build 24D60)".into();
+		assert!(identity.can_save());
+	}
+
 	/// A frame that builds a pipeline while a background addition or write
 	/// holds the archive (`serializeToURL:` takes seconds on a busy GPU)
 	/// compiles it directly instead of waiting for the archive.
@@ -663,10 +700,14 @@ mod tests {
 			let dir = root.join("1.0.0");
 			let open = || Archive::open_in(&device, MTLLanguageVersion::Version2_1, &dir);
 			let archive = open().expect("Metal makes binary archives");
-			archive.add_batch(&[Obj(test_pipeline(&device))]);
+			if archive.writes {
+				archive.add_batch(&[Obj(test_pipeline(&device))]);
+			} else {
+				std::fs::create_dir_all(&dir).unwrap();
+			}
 			archive.save();
 			let next = open().expect("a write that returned keeps the archive");
-			assert!(next.loaded > 0, "the next launch opens what the write kept");
+			assert_eq!(next.loaded > 0, archive.writes);
 			drop(next);
 			// What a launch that died inside the write leaves.
 			std::fs::write(&archive.mark, []).unwrap();

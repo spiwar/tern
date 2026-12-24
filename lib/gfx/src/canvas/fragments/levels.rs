@@ -546,6 +546,8 @@ impl Fragments {
 		let views = if f.hoists { &none } else { views };
 		let recorded = f.render(sh, device, views, id, recording, (out.encoding, &mut out.open));
 		out.passes += recorded.passes;
+		out.filter_passes += recorded.filter_passes;
+		out.backdrop_passes += recorded.backdrop_passes;
 		out.draws += recorded.draws;
 		out.replayed += u32::from(recorded.replayed);
 		out.upload_failed |= recorded.upload_failed;
@@ -868,6 +870,8 @@ impl Fragments {
 				self.map.insert(id, frag);
 				out.closed.extend(commands);
 				out.passes += recorded.passes;
+				out.filter_passes += recorded.filter_passes;
+				out.backdrop_passes += recorded.backdrop_passes;
 				out.draws += recorded.draws;
 				out.replayed += u32::from(recorded.replayed);
 				out.upload_failed |= recorded.upload_failed;

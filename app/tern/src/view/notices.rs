@@ -15,7 +15,10 @@
 //! about the same pane replaces it. Clicking it brings Tern forward, this
 //! window in front, on that pane (switching tab and session). While Tern is the
 //! active app nothing posts: the banners ([`super::banners`]) say it.
-//! Entries already in the inbox when the window opens never post.
+//! Entries already in the inbox when the window opens never post. On a
+//! desktop a notification goes with its entry ([`outlived`]): once the
+//! program no longer waits, or the user saw it, dismissed it or closed its
+//! pane.
 //!
 //! **On a phone** (iOS, Android) the one window's focus does not say the app
 //! left the screen, so "Tern is active" is the app's last phase
@@ -73,7 +76,7 @@ use super::{
 };
 use crate::{
 	attention::{self, Answer, Prompt},
-	inbox::{Entry, notice_body},
+	inbox::{Entry, notice_body, without_icons},
 	session::{
 		Alert, Session,
 		hosts::{Host, HostId, HostState, host_of},
@@ -111,6 +114,18 @@ const PREFIX: &str = "pane:";
 #[cfg(native)]
 const PLUGIN_PREFIX: &str = "plugin:";
 
+/// The last notification posted for a pane.
+#[derive(Debug)]
+struct Posted {
+	/// The inbox entry it goes with ([`Entry::first`]).
+	first:    u64,
+	/// Its body.
+	body:     String,
+	/// An approval's outcome took its place, which stays when the entry
+	/// goes.
+	answered: bool,
+}
+
 /// What the window posted.
 #[derive(Debug, Default)]
 pub struct Notices {
@@ -119,9 +134,9 @@ pub struct Notices {
 	/// A click on a notification asked for this window to come to the front:
 	/// a desktop window shows itself on its next turn ([`take_raise`]).
 	raise:   bool,
-	/// The last notification posted per pane (its alert and body), while
-	/// the pane has an inbox entry: a repeat of it does not post again.
-	posted:  HashMap<u64, (Alert, String)>,
+	/// The last notification posted per pane, while the inbox holds its
+	/// entry: a repeat of it does not post again.
+	posted:  HashMap<u64, Posted>,
 	/// The app's last phase; `None` until the system tells one (never on a
 	/// desktop, where window focus says whether Tern is active).
 	phase:   Option<AppPhase>,
@@ -235,6 +250,9 @@ impl Reaction for Notices {
 /// Posts a notification for each inbox entry recorded since the last sync
 /// that [`posts_here`] lets through, oldest first (so a pane's newest
 /// stays).
+///
+/// Then takes back those that [`outlived`] their entry; a phone takes its
+/// own back when the user returns to it ([`phase`]).
 pub fn sync(app: &mut Tern) {
 	#[cfg(not(hosts))]
 	if !app.notices.asked && asks_ahead(&app.session.settings.agents, app.session.hosts()) {
@@ -244,8 +262,8 @@ pub fn sync(app: &mut Tern) {
 	let next = app.session.inbox.next();
 	let from = std::mem::replace(&mut app.notices.next, next);
 	let active = active(app.notices.phase, super::windows::any_focused(app));
-	// With nothing new, `due` only forgets the panes whose entries are gone,
-	// and what the hosts push does not matter.
+	// With nothing new, `due` has nothing to post, and what the hosts push
+	// does not matter.
 	#[cfg(native)]
 	let pushed = if from < next {
 		super::push::pushing(app)
@@ -263,6 +281,19 @@ pub fn sync(app: &mut Tern) {
 		}
 		app.system.notify(notification);
 	}
+	let desktop = app.notices.phase.is_none();
+	for (pane, last) in outlived(&app.session, &mut app.notices.posted) {
+		if desktop && !last.answered {
+			app.system.remove_notification(&id(pane));
+		}
+	}
+}
+
+/// Takes out of `posted` the notifications whose inbox entry is gone,
+/// whatever other entries their panes have.
+fn outlived(s: &Session, posted: &mut HashMap<u64, Posted>) -> impl Iterator<Item = (u64, Posted)> {
+	let entries = s.inbox.entries();
+	posted.extract_if(|_, last| !entries.iter().any(|e| e.first == last.first))
 }
 
 /// Whether Tern is the active app: its last `phase` being
@@ -331,14 +362,14 @@ fn channel(alert: Alert) -> NotificationChannel {
 
 /// The notifications session `s`'s inbox entries numbered `from` up post
 /// ([`posts_here`]; Tern `active` or not, `pushed` what each host pushes to
-/// this phone by itself), oldest first, skipping a repeat (an entry counted
-/// more than once) equal to the last `posted` for its pane.
+/// this phone by itself), oldest first, skipping a repeat that says the same
+/// as the last `posted` for its pane.
 fn due(
 	s: &Session,
 	from: u64,
 	active: bool,
 	pushed: &[(HostId, Pushes)],
-	posted: &mut HashMap<u64, (Alert, String)>,
+	posted: &mut HashMap<u64, Posted>,
 ) -> Vec<Notification> {
 	let pushes = |pane: u64| {
 		let host = host_of(pane);
@@ -347,17 +378,22 @@ fn due(
 			.find(|(of, _)| *of == host)
 			.map_or_default(|(_, its)| *its)
 	};
-	let entries = s.inbox.entries();
-	posted.retain(|pane, _| entries.iter().any(|e| e.pane == *pane));
-	entries
+	s.inbox
+		.entries()
 		.iter()
 		.rev()
 		.filter(|e| e.seq >= from && posts_here(e.alert, active, &s.settings.agents, pushes(e.pane)))
 		.filter_map(|e| Some((e, notification(s, e)?)))
 		.filter_map(|(e, n)| {
-			let last = (e.alert, n.body.clone());
-			let same = posted.insert(e.pane, last.clone()) == Some(last);
-			(e.count == 1 || !same).then_some(n)
+			let repeat = posted
+				.get(&e.pane)
+				.is_some_and(|last| last.first == e.first && last.body == n.body);
+			if repeat {
+				return None;
+			}
+			let last = Posted { first: e.first, body: n.body.clone(), answered: false };
+			posted.insert(e.pane, last);
+			Some(n)
 		})
 		.collect()
 }
@@ -468,11 +504,11 @@ fn notification(s: &Session, e: &Entry) -> Option<Notification> {
 		.map(|t| t.space)
 		.filter(|&space| space != s.space)
 		.and_then(|space| s.space_of(space))
-		.map(|sp| sp.name.clone());
+		.map(|sp| without_icons(sp.name.clone()));
 	let actions = approval(s, row.pane).map_or_default(|a| a.actions());
 	Some(Notification {
 		id: id(row.pane),
-		title: row.label,
+		title: without_icons(row.label),
 		subtitle: session,
 		body,
 		actions,
@@ -526,7 +562,13 @@ fn answer_approval(app: &mut Tern, pane: u64, answer: Answer) -> bool {
 	if !crate::needs::deliver(&mut app.session, pane, &asked, answer) {
 		return false;
 	}
-	let label = app.session.pane(pane).map_or_default(|p| p.label());
+	if let Some(last) = app.notices.posted.get_mut(&pane) {
+		last.answered = true;
+	}
+	let label = app
+		.session
+		.pane(pane)
+		.map_or_default(|p| without_icons(p.label()));
 	let body = if answer == Answer::Deny {
 		String::from(answer.outcome())
 	} else {
@@ -648,6 +690,24 @@ mod tests {
 			due(&s, s.inbox.next(), false, &[], &mut HashMap::new()).is_empty(),
 			"each entry posts once"
 		);
+	}
+
+	#[test]
+	fn a_session_icon_the_system_cannot_draw_is_left_out() {
+		let mut s = session(agents(true, true));
+		let pane = s.focus_id().expect("a pane");
+		let p = s.pane_mut(pane).expect("the pane");
+		p.title = String::from("\u{f0e7} BUN: Fix CPU");
+		// What a turn that ends without a message records.
+		let label = p.label();
+		let from = s.inbox.next();
+		s.record(pane, Alert::Finished, label);
+		let posted = due(&s, from, false, &[], &mut HashMap::new());
+		let shown: Vec<_> = posted
+			.iter()
+			.map(|n| (n.title.as_str(), n.body.as_str()))
+			.collect();
+		assert_eq!(shown, [("BUN: Fix CPU", "Finished")]);
 	}
 
 	#[test]

@@ -2289,6 +2289,77 @@ fn small_resizes_keep_the_frame_target() {
 	assert_eq!(draw(65, 64).created, 1, "beyond its bucket it takes another");
 }
 
+/// A window dragged from 1024 to 2048 px wide replaces its frame target only
+/// at 1/4-octave steps: the recycler holds each replaced one for a while.
+#[test]
+fn a_wide_resize_replaces_the_frame_target_twice() {
+	let gpu = Gpu::new().unwrap();
+	let mut renderer = Renderer::new(&gpu);
+	let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+	fill(&mut scene, Rect::new(4.0, 4.0, 20.0, 20.0), Rgba::WHITE);
+	let mut created = |w: u32| {
+		renderer.render_offscreen(&gpu, &scene, &mut NoGlyphs, w, 1080, 1.0, Rgba::BLACK);
+		renderer.frame_timings().created
+	};
+	assert_eq!(created(1024), 1);
+	let replaced: u32 = (1088..=2048).step_by(64).map(created).sum();
+	assert_eq!(replaced, 2);
+}
+
+/// A batch too big for twice the rows of a short page gets the whole page
+/// at once, in one copy; what the page held before keeps its pixels.
+#[test]
+fn a_big_batch_grows_a_short_atlas_page_in_one_step() {
+	use crate::{AtlasGeometry, GlyphFormat, GlyphInstance};
+
+	/// 7 px squares, each key's inked in a pattern of its own.
+	struct Batched;
+	impl GlyphSource for Batched {
+		fn rasterize(&mut self, key: GlyphKey) -> Option<GlyphImage> {
+			let ink = |i: u64| if (i * 5 + key.0) % 7 < 3 { 255 } else { 0 };
+			Some(GlyphImage {
+				width: 7,
+				height: 7,
+				top: 7,
+				data: (0..49).map(ink).collect(),
+				format: GlyphFormat::Mask,
+				..Default::default()
+			})
+		}
+
+		fn supports_parallel_rasterization(&self) -> bool {
+			true
+		}
+	}
+
+	let gpu = Gpu::new().unwrap();
+	let geometry = AtlasGeometry { page: 1024, mono_pages: 1, color_pages: 1 };
+	let mut renderer = Renderer::with_atlas_geometry(&gpu, geometry);
+	let mut draw = |keys: std::ops::Range<u64>| {
+		let glyphs: Vec<_> = keys
+			.map(|i| GlyphInstance { key: GlyphKey(i), x: (4 + i % 4 * 10) as f32, y: 8.0 })
+			.collect();
+		let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+		scene.glyphs(&glyphs, &Paint::Solid(Rgba::BLACK));
+		let image = renderer.render_to_image(&gpu, &scene, &mut Batched, 48, 12, 1.0, Rgba::WHITE);
+		(image.pixels, renderer.memory(0).glyphs, renderer.sh.atlas.textures())
+	};
+	// The color atlas stays its 1x1 binding.
+	let (row, empty) = (1024, 4);
+	let (before, bytes, textures) = draw(0..4);
+	// Direct3D 11 starts with the whole page.
+	let first = if gpu.api() == crate::gpu::Api::Direct3D11 {
+		row
+	} else {
+		256
+	};
+	assert_eq!(bytes, first * row + empty, "a quarter page");
+	let (_, bytes, grown) = draw(4..12_004);
+	assert_eq!(bytes, 1024 * row + empty, "the whole page");
+	assert_eq!(grown - textures, u64::from(first < row), "replaced, and so copied, once");
+	assert!(draw(0..4).0 == before, "the glyphs placed before moved");
+}
+
 /// What a fragment's references see of it, `shown` within it.
 fn seen(shown: Rect, reach: Size) -> Seen {
 	Seen {

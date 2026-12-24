@@ -1240,8 +1240,9 @@ impl Daemon {
 			},
 			OmpRequest::Usage { ticket, fresh } => {
 				let launcher = self.agents.omp_launcher;
+				let version = self.clients.get(&from).map_or(0, |c| c.conn.version);
 				self.omp_errand(from, id, ticket, Errand::Usage, move || {
-					crate::usage::report(launcher, fresh).map_err(OmpFailure::Exited)
+					crate::usage::report(launcher, fresh).map_err(|failure| failure.for_level(version))
 				});
 			},
 			OmpRequest::Cancel { ticket } => {

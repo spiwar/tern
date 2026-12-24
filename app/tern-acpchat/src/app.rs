@@ -21,6 +21,7 @@ use serde::Serialize;
 use serde_json::Value;
 use stencil_acp::{
 	Client, RpcError, acp,
+	catalog::Source,
 	ext::{self, legacy},
 	launch, traffic,
 };
@@ -214,6 +215,15 @@ impl Ui {
 			.tern
 			.waker()
 			.map_or(Wake::Noop, |waker| Wake::new(move || waker.wake()))
+	}
+
+	/// Uploads an image of type `mime`; its blob id.
+	fn blob(&mut self, bytes: Vec<u8>, mime: &str) -> Option<String> {
+		self
+			.tern
+			.blob(bytes, Some(mime))
+			.map_err(|err| tracing::warn!(%err, "an image didn't upload"))
+			.ok()
 	}
 
 	/// Writes escape sequences outside TSP.
@@ -540,6 +550,11 @@ impl App {
 	/// The agent's name.
 	fn name(&self) -> &str {
 		&self.launch.agent.name
+	}
+
+	/// Whether the agent is Tern's own Antigravity entry.
+	fn agy(&self) -> bool {
+		self.launch.agent.id == "agy" && self.launch.agent.source == Source::BuiltIn
 	}
 
 	/// The limits the dock shows: the connection's quota snapshot, else the

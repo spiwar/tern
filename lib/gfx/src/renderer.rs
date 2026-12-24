@@ -173,6 +173,12 @@ pub enum Pipe {
 	Image,
 	/// Analytic box shadows without the other primitives' shading.
 	Shadow,
+	/// A box shadow too sharp to blur (under a tenth of a device px of sigma),
+	/// its instance read once per vertex.
+	ShadowSharp,
+	/// An unclipped blurred outer box shadow, its instance read once per
+	/// vertex.
+	ShadowSimple,
 	/// Layer/backdrop composite with a blend mode.
 	Comp(BlendMode),
 	/// Fixed-function blend with rounded clip chains, including local backdrop
@@ -184,14 +190,57 @@ pub enum Pipe {
 	ShapeFill,
 	/// Solid retained path with only rounded clips.
 	SolidPath,
+	/// Painted retained path with only rounded clips.
+	PaintedPath,
 	/// Normal-blend composite whose shape and clips are rounded rects (no
 	/// `ShapeSet` or retained path), reading its instance once per vertex.
 	CompPathless,
 	/// Pixel-aligned composites wholly inside their clips: a plain texture
 	/// copy with opacity.
 	CompBlit,
+	/// Upright unmasked composite inside its square clips, antialiased along
+	/// its source's edges alone.
+	CompEdgeBlit,
+	/// [`Pipe::CompBlit`] through a linear mask.
+	CompLinearMask,
+	/// Upright unmasked composite within one rounded rect: its own shape or
+	/// its parent's clip.
+	CompRRect,
+	/// Upright unmasked backdrop result within one rounded rect.
+	CompBackdrop,
+	/// The destination-out punch under a [`Pipe::CompBackdrop`].
+	CompBackdropPunch,
 	/// The primitive uber-shader with a registered paint kind's paint.
 	Paint(PaintKind),
+}
+
+impl Pipe {
+	/// Whether its instances are composites (`Canvas::comps`).
+	pub(crate) const fn composites(self) -> bool {
+		matches!(
+			self,
+			Self::Comp(_)
+				| Self::CompactComp(_)
+				| Self::CompPathless
+				| Self::CompBlit
+				| Self::CompEdgeBlit
+				| Self::CompLinearMask
+				| Self::CompRRect
+				| Self::CompBackdrop
+				| Self::CompBackdropPunch
+		)
+	}
+
+	/// Whether it can leave a pixel of an opaque target less than opaque.
+	pub(crate) const fn lowers_alpha(self) -> bool {
+		match self {
+			Self::Comp(mode) | Self::CompactComp(mode) => {
+				!matches!(mode, BlendMode::Normal | BlendMode::Plus | BlendMode::Screen)
+			},
+			Self::CompBackdropPunch => true,
+			_ => false,
+		}
+	}
 }
 
 /// An instanced draw: `range` indexes `prims` or `comps` depending on `pipe`.
@@ -353,8 +402,11 @@ pub struct BackdropEntry {
 #[derive(Debug)]
 pub struct BackdropAtlas {
 	pub target: Target,
-	/// Used extent (what the filter passes covered).
+	/// Extent the slots are placed in, before `factor`.
 	pub ext:    [u32; 2],
+	/// How much smaller `target` holds it: a chain ending in a blur keeps the
+	/// blur's own resolution, and composites interpolate it.
+	pub factor: f32,
 	/// Last frame that rendered or sampled one of its results.
 	pub used:   u64,
 }
@@ -490,7 +542,8 @@ pub struct Raster {
 	prim_pathless:      gpu::Pipeline,
 	compact:            Option<Box<CompactRaster>>,
 	comp_pathless:      gpu::Pipeline,
-	comp_blit:          gpu::Pipeline,
+	/// `None` with MSAA, which draws none of them.
+	narrow:             Option<Box<NarrowRaster>>,
 	text:               gpu::Pipeline,
 	/// [`Pipe::TextLcd`]'s two passes, in order.
 	#[cfg(windows)]
@@ -500,6 +553,8 @@ pub struct Raster {
 	solid:              gpu::Pipeline,
 	image:              gpu::Pipeline,
 	shadow:             gpu::Pipeline,
+	shadow_sharp:       gpu::Pipeline,
+	shadow_simple:      gpu::Pipeline,
 	comp_normal:        gpu::Pipeline,
 	comp_blend:         gpu::Pipeline,
 	comp_source_out:    gpu::Pipeline,
@@ -536,6 +591,8 @@ pub struct Pipelines {
 	filter_module:            gpu::Shader,
 	/// Single-sample pipelines: every pass without MSAA.
 	pub(crate) base:          Raster,
+	/// [`Raster::filter`] of `base` narrowed to 1:1 backdrop extraction.
+	pub(crate) extract_1x:    gpu::Pipeline,
 	/// Multisampled pipelines for [`Op::Pass`]es while MSAA is on.
 	msaa:                     Option<Raster>,
 	/// Pipelines drawing a window frame's root canvas straight into a
@@ -1317,6 +1374,21 @@ impl Pipelines {
 			1,
 			build_paints,
 		);
+		let extract_1x = device.pipeline(
+			&Spec {
+				label:    "stencil extract 1x",
+				layout:   &filter_layout,
+				module:   &filter_module,
+				vs:       "vs_full",
+				fs:       "fs_extract_1x",
+				format:   TARGET_FORMAT,
+				blend:    None,
+				topology: Topology::Triangles,
+				samples:  1,
+				pathless: false,
+			}
+			.desc(),
+		);
 		#[cfg_attr(not(target_os = "ios"), expect(unused_mut, reason = "iOS adds its drawables"))]
 		let mut pipes = Self {
 			main_layout,
@@ -1324,6 +1396,7 @@ impl Pipelines {
 			filter_layout,
 			filter_module,
 			base,
+			extract_1x,
 			msaa: None,
 			drawables: Vec::new(),
 			blit: HashMap::default(),
@@ -2180,11 +2253,12 @@ impl Pipelines {
 /// that cost. Keep common first-frame draws on smaller stages.
 #[derive(Clone, Debug)]
 struct CompactRaster {
-	fill:       gpu::Pipeline,
-	shape:      gpu::Pipeline,
-	path:       gpu::Pipeline,
-	paints:     Vec<Option<gpu::Pipeline>>,
-	composites: [(BlendMode, gpu::Pipeline); 7],
+	fill:         gpu::Pipeline,
+	shape:        gpu::Pipeline,
+	path:         gpu::Pipeline,
+	painted_path: gpu::Pipeline,
+	paints:       Vec<Option<gpu::Pipeline>>,
+	composites:   [(BlendMode, gpu::Pipeline); 7],
 }
 
 impl CompactRaster {
@@ -2201,7 +2275,11 @@ impl CompactRaster {
 		let mut path = painted.desc();
 		path.label = "stencil solid path";
 		path.fragment = "fs_solid_path";
-		let [fill, shape, path] = device.pipelines([painted.desc(), shape, path]);
+		let mut painted_path = painted.desc();
+		painted_path.label = "stencil painted path";
+		painted_path.fragment = "fs_painted_path";
+		let [fill, shape, path, painted_path] =
+			device.pipelines([painted.desc(), shape, path, painted_path]);
 		let descs = blends.map(|(mode, spec)| {
 			let mut desc = flat.desc();
 			desc.label = spec.label;
@@ -2215,7 +2293,7 @@ impl CompactRaster {
 		let mut built = device.pipelines(descs).into_iter();
 		let composites =
 			blends.map(|(mode, _)| (mode, built.next().expect("one pipeline per blend")));
-		Self { fill, shape, path, composites, paints: Vec::new() }
+		Self { fill, shape, path, painted_path, composites, paints: Vec::new() }
 	}
 
 	fn composite(&self, mode: BlendMode) -> &gpu::Pipeline {
@@ -2226,6 +2304,18 @@ impl CompactRaster {
 			.expect("fixed-function blend");
 		pipeline
 	}
+}
+
+/// The composites the planner narrows (`Canvas::narrow_comp`) where a pixel
+/// inside an edge is covered in full: on single-sample surfaces only.
+#[derive(Clone, Debug)]
+struct NarrowRaster {
+	blit:           gpu::Pipeline,
+	edge_blit:      gpu::Pipeline,
+	linear_mask:    gpu::Pipeline,
+	rrect:          gpu::Pipeline,
+	backdrop:       gpu::Pipeline,
+	backdrop_punch: gpu::Pipeline,
 }
 
 impl Raster {
@@ -2241,7 +2331,16 @@ impl Raster {
 			prim_pathless: target(&self.prim_pathless),
 			compact: None,
 			comp_pathless: target(&self.comp_pathless),
-			comp_blit: target(&self.comp_blit),
+			narrow: self.narrow.as_ref().map(|narrow| {
+				Box::new(NarrowRaster {
+					blit:           target(&narrow.blit),
+					edge_blit:      target(&narrow.edge_blit),
+					linear_mask:    target(&narrow.linear_mask),
+					rrect:          target(&narrow.rrect),
+					backdrop:       target(&narrow.backdrop),
+					backdrop_punch: target(&narrow.backdrop_punch),
+				})
+			}),
 			text: target(&self.text),
 			text_lcd: self.text_lcd.each_ref().map(target),
 			rect: target(&self.rect),
@@ -2249,6 +2348,8 @@ impl Raster {
 			solid: target(&self.solid),
 			image: target(&self.image),
 			shadow: target(&self.shadow),
+			shadow_sharp: target(&self.shadow_sharp),
+			shadow_simple: target(&self.shadow_simple),
 			comp_normal: target(&self.comp_normal),
 			comp_blend: target(&self.comp_blend),
 			comp_source_out: target(&self.comp_source_out),
@@ -2340,13 +2441,75 @@ impl Raster {
 			label: "stencil comp blit",
 			layout: main_layout,
 			module: &comp_module,
-			vs: "vs_comp_flat",
+			vs: "vs_comp_blit",
 			fs: "fs_comp_blit",
 			format,
 			blend: Some(over),
 			topology: strip,
 			samples,
 			// `fs_comp_blit` reads neither override, so it takes no values.
+			pathless: false,
+		};
+		let comp_edge_blit = Spec {
+			label: "stencil comp edge blit",
+			layout: main_layout,
+			module: &comp_module,
+			vs: "vs_comp_edge_blit",
+			fs: "fs_comp_edge_blit",
+			format,
+			blend: Some(over),
+			topology: strip,
+			samples,
+			pathless: false,
+		};
+		let comp_linear_mask = Spec {
+			label: "stencil comp linear mask",
+			layout: main_layout,
+			module: &comp_module,
+			vs: "vs_comp_linear_mask",
+			fs: "fs_comp_linear_mask",
+			format,
+			blend: Some(over),
+			topology: strip,
+			samples,
+			// `fs_comp_linear_mask` reads neither override, so it takes no values.
+			pathless: false,
+		};
+		let comp_rrect = Spec {
+			label: "stencil comp rrect",
+			layout: main_layout,
+			module: &comp_module,
+			vs: "vs_comp_rrect",
+			fs: "fs_comp_rrect",
+			format,
+			blend: Some(over),
+			topology: strip,
+			samples,
+			// `fs_comp_rrect` reads neither override, so it takes no values.
+			pathless: false,
+		};
+		let comp_backdrop = Spec {
+			label: "stencil comp backdrop",
+			layout: main_layout,
+			module: &comp_module,
+			vs: "vs_comp_backdrop",
+			fs: "fs_comp_backdrop",
+			format,
+			blend: Some(over),
+			topology: strip,
+			samples,
+			pathless: false,
+		};
+		let comp_backdrop_punch = Spec {
+			label: "stencil comp backdrop punch",
+			layout: main_layout,
+			module: &comp_module,
+			vs: "vs_comp_backdrop",
+			fs: "fs_comp_backdrop_punch",
+			format,
+			blend: Some(Blend::both([Factor::Zero, Factor::OneMinusSrcAlpha])),
+			topology: strip,
+			samples,
 			pathless: false,
 		};
 		let comp_blend = Spec {
@@ -2446,6 +2609,11 @@ impl Raster {
 		let solid = Spec { pathless: false, ..simple("stencil solid", "vs_solid", "fs_solid") };
 		let image = Spec { pathless: false, ..simple("stencil image", "vs_image", "fs_image") };
 		let shadow = simple("stencil shadow", "vs_prim", "fs_shadow");
+		let shadow_sharp = simple("stencil shadow sharp", "vs_shadow_sharp", "fs_shadow_sharp");
+		let shadow_simple = Spec {
+			pathless: false,
+			..simple("stencil shadow simple", "vs_shadow_simple", "fs_shadow_simple")
+		};
 		let filter = Spec {
 			label: "stencil filter",
 			layout: filter_layout,
@@ -2458,7 +2626,7 @@ impl Raster {
 			samples,
 			pathless: false,
 		};
-		let compact = device.info().is_llvmpipe().then(|| {
+		let compact = device.info().uses_compact_pipelines().then(|| {
 			Box::new(CompactRaster::new(
 				device,
 				&fill,
@@ -2478,17 +2646,20 @@ impl Raster {
 		// Built at once where the API compiles them on the CPU: Direct3D
 		// takes seconds for these large shaders, and one after another on the
 		// main thread they held back a window's first frame by their sum.
-		let specs = [
+		const SHARED: usize = 21;
+		const NARROW: usize = 6;
+		let shared: [Spec<'_>; SHARED] = [
 			prim,
 			prim_pathless,
 			comp_pathless,
-			comp_blit,
 			text,
 			rect,
 			fill,
 			solid,
 			image,
 			shadow,
+			shadow_sharp,
+			shadow_simple,
 			comp_normal,
 			comp_blend,
 			comp_source_out,
@@ -2500,17 +2671,45 @@ impl Raster {
 			comp_plus,
 			filter,
 		];
+		let (built, narrow) = if samples == 1 {
+			let narrow: [Spec<'_>; NARROW] = [
+				comp_blit,
+				comp_edge_blit,
+				comp_linear_mask,
+				comp_rrect,
+				comp_backdrop,
+				comp_backdrop_punch,
+			];
+			let specs: [&Spec<'_>; SHARED + NARROW] = std::array::from_fn(|i| {
+				if i < SHARED {
+					&shared[i]
+				} else {
+					&narrow[i - SHARED]
+				}
+			});
+			let mut built = device.pipelines(specs.map(Spec::desc)).into_iter();
+			let mut next = |_| built.next().expect("one pipeline per spec");
+			let shared: [_; SHARED] = std::array::from_fn(&mut next);
+			let [blit, edge_blit, linear_mask, rrect, backdrop, backdrop_punch] =
+				std::array::from_fn(&mut next);
+			let narrow =
+				NarrowRaster { blit, edge_blit, linear_mask, rrect, backdrop, backdrop_punch };
+			(shared, Some(Box::new(narrow)))
+		} else {
+			(device.pipelines(shared.each_ref().map(Spec::desc)), None)
+		};
 		let [
 			prim,
 			prim_pathless,
 			comp_pathless,
-			comp_blit,
 			text,
 			rect,
 			fill,
 			solid,
 			image,
 			shadow,
+			shadow_sharp,
+			shadow_simple,
 			comp_normal,
 			comp_blend,
 			comp_source_out,
@@ -2521,7 +2720,7 @@ impl Raster {
 			comp_mask,
 			comp_plus,
 			filter,
-		] = device.pipelines(specs.each_ref().map(Spec::desc));
+		] = built;
 		let mut raster = Self {
 			format,
 			samples,
@@ -2529,7 +2728,7 @@ impl Raster {
 			prim,
 			prim_pathless,
 			comp_pathless,
-			comp_blit,
+			narrow,
 			text,
 			#[cfg(windows)]
 			text_lcd: device.pipelines(text_lcd.each_ref().map(Spec::desc)),
@@ -2538,6 +2737,8 @@ impl Raster {
 			solid,
 			image,
 			shadow,
+			shadow_sharp,
+			shadow_simple,
 			comp_normal,
 			comp_blend,
 			comp_source_out,
@@ -2643,6 +2844,13 @@ impl Raster {
 		(self.pipeline(p), rest)
 	}
 
+	fn narrow(&self) -> &NarrowRaster {
+		self
+			.narrow
+			.as_ref()
+			.expect("only single-sample surfaces plan narrow composites")
+	}
+
 	/// First (usually only) pipeline of a draw with `p`.
 	pub(crate) fn pipeline(&self, p: Pipe) -> &gpu::Pipeline {
 		match p {
@@ -2650,13 +2858,19 @@ impl Raster {
 			Pipe::PrimPathless => &self.prim_pathless,
 			Pipe::ShapeFill => &self.compact.as_ref().unwrap().shape,
 			Pipe::SolidPath => &self.compact.as_ref().unwrap().path,
+			Pipe::PaintedPath => &self.compact.as_ref().unwrap().painted_path,
 			Pipe::PaintedFill(None) => &self.compact.as_ref().unwrap().fill,
 			Pipe::PaintedFill(Some(kind)) => self.compact.as_ref().unwrap().paints[kind.slot()]
 				.as_ref()
 				.expect("registered compact paint"),
 			Pipe::CompactComp(mode) => self.compact.as_ref().unwrap().composite(mode),
 			Pipe::CompPathless => &self.comp_pathless,
-			Pipe::CompBlit => &self.comp_blit,
+			Pipe::CompBlit => &self.narrow().blit,
+			Pipe::CompEdgeBlit => &self.narrow().edge_blit,
+			Pipe::CompLinearMask => &self.narrow().linear_mask,
+			Pipe::CompRRect => &self.narrow().rrect,
+			Pipe::CompBackdrop => &self.narrow().backdrop,
+			Pipe::CompBackdropPunch => &self.narrow().backdrop_punch,
 			Pipe::Text => &self.text,
 			#[cfg(windows)]
 			Pipe::TextLcd => &self.text_lcd[0],
@@ -2665,6 +2879,8 @@ impl Raster {
 			Pipe::Solid => &self.solid,
 			Pipe::Image => &self.image,
 			Pipe::Shadow => &self.shadow,
+			Pipe::ShadowSharp => &self.shadow_sharp,
+			Pipe::ShadowSimple => &self.shadow_simple,
 			Pipe::Comp(BlendMode::Normal) => &self.comp_normal,
 			Pipe::Comp(BlendMode::SourceOut) => &self.comp_source_out,
 			Pipe::Comp(BlendMode::Screen) => &self.comp_screen,
@@ -4370,6 +4586,8 @@ impl Renderer {
 			})
 			.flatten();
 		let passes = rendered.passes + own.passes;
+		let filter_passes = rendered.filter_passes + own.filter_passes;
+		let backdrop_passes = rendered.backdrop_passes + own.backdrop_passes;
 		let draws = rendered.draws + own.draws;
 		self.drawn = Some(Drawn {
 			senses: std::mem::take(&mut rendered.senses),
@@ -4387,6 +4605,8 @@ impl Renderer {
 			present_damage,
 		});
 		self.root.timings.passes = passes;
+		self.root.timings.filter_passes = filter_passes;
+		self.root.timings.backdrop_passes = backdrop_passes;
 		self.root.timings.draws = draws;
 		self.root.timings.unchanged = false;
 		drop(span);
@@ -4677,6 +4897,8 @@ impl Renderer {
 		let own = canvas.encode(env, &mut commands);
 		rendered.senses.extend(canvas.take_senses());
 		canvas.timings.passes = rendered.passes + own.passes;
+		canvas.timings.filter_passes = rendered.filter_passes + own.filter_passes;
+		canvas.timings.backdrop_passes = rendered.backdrop_passes + own.backdrop_passes;
 		canvas.timings.draws = rendered.draws + own.draws;
 		Some((commands, i, rendered))
 	}

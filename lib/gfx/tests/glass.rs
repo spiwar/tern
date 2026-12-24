@@ -1,6 +1,7 @@
 //! Pixel regressions for liquid glass ([`Glass`]): the measured tone of its
-//! face, regions batched into one atlas keeping their own shapes, the lens
-//! along the edge reading inward, and unformed glass changing nothing.
+//! face, regions batched into one atlas keeping their own shapes (with
+//! vibrant ink inside too), the lens along the edge reading inward, and
+//! unformed glass changing nothing.
 
 use stencil_color::Rgba;
 use stencil_gfx::*;
@@ -70,10 +71,6 @@ fn regular_glass_tones_flat_backdrops_as_measured() {
 /// its own backdrop through its own shape.
 #[cfg_attr(not(target_os = "macos"), test)]
 fn batched_glass_keeps_each_region() {
-	let halves = |scene: &mut Scene| {
-		scene.fill(Rect::new(0.0, 0.0, 200.0, 120.0), Radii::ZERO, &Paint::Solid(Rgba::BLACK));
-		scene.fill(Rect::new(200.0, 0.0, 200.0, 120.0), Radii::ZERO, &Paint::Solid(Rgba::WHITE));
-	};
 	let rects = [Rect::new(60.0, 36.0, 80.0, 48.0), Rect::new(260.0, 36.0, 80.0, 48.0)];
 	let image = draw(&scene(halves, Glass::new(0.5, true), &rects), 400, 120);
 	near(image.pixel(100, 60).0[0], 31.72);
@@ -98,6 +95,99 @@ fn lens_shows_the_backdrop_from_further_in() {
 	assert!(rim > inside.saturating_add(30), "rim {rim} shows the stripe; inside {inside}");
 }
 
+/// Black on the left, white on the right of a 400 × 120 page.
+fn halves(scene: &mut Scene) {
+	scene.fill(Rect::new(0.0, 0.0, 200.0, 120.0), Radii::ZERO, &Paint::Solid(Rgba::BLACK));
+	scene.fill(Rect::new(200.0, 0.0, 200.0, 120.0), Radii::ZERO, &Paint::Solid(Rgba::WHITE));
+}
+
+/// Dark glass over each of `rects` on [`halves`], a bar of ink in each drawn
+/// through the layer `ink` makes of its bounds.
+fn inked(rects: &[Rect], ink: impl Fn(Rect) -> Layer) -> Scene {
+	let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+	halves(&mut scene);
+	for &rect in rects {
+		let mut layer = Layer::new(rect);
+		layer.shape = Some(capsule(rect));
+		layer.backdrop = vec![Filter::Glass(Glass::new(0.5, true))];
+		scene.push_layer(layer);
+		let bar = Rect::new(rect.x + 24.0, rect.y + 20.0, rect.w - 48.0, 8.0);
+		scene.push_layer(ink(bar));
+		scene.fill(bar, Radii::all(2.5), &Paint::Solid(Rgba::new(0.0, 0.4, 0.9, 0.85)));
+		scene.pop_layer();
+		scene.pop_layer();
+	}
+	scene
+}
+
+fn vibrant(level: VibrancyLevel, dark: bool) -> impl Fn(Rect) -> Layer {
+	move |bounds| {
+		let mut layer = Layer::new(bounds);
+		layer.vibrancy = Some(Vibrancy { level, dark });
+		layer
+	}
+}
+
+/// Glasses holding vibrant ink blur their backdrops together when they lie
+/// apart, and draw what each draws alone.
+#[cfg_attr(not(target_os = "macos"), test)]
+fn glasses_with_vibrant_ink_share_a_blur() {
+	let gpu = test_gpu::device().unwrap();
+	let render = |rects: &[Rect]| {
+		let mut renderer = Renderer::new(&gpu);
+		let scene = inked(rects, vibrant(VibrancyLevel::Secondary, true));
+		let image =
+			renderer.render_to_image(&gpu, &scene, &mut NoGlyphs, 400, 120, 1.0, Rgba::TRANSPARENT);
+		(image, renderer.frame_timings().passes)
+	};
+	let [left, right] = [Rect::new(60.0, 36.0, 80.0, 48.0), Rect::new(260.0, 36.0, 80.0, 48.0)];
+	let (both, passes) = render(&[left, right]);
+	let (only_left, alone) = render(&[left]);
+	let (only_right, _) = render(&[right]);
+	for y in 0..120 {
+		for x in 0..400 {
+			let alone = if x < 200 { &only_left } else { &only_right };
+			let (a, b) = (both.pixel(x, y).0, alone.pixel(x, y).0);
+			assert!(a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= 1), "{x},{y}: {a:?} != {b:?}");
+		}
+	}
+	assert!(alone > 0 && 2 * passes < 3 * alone, "{passes} passes for two, {alone} for one");
+}
+
+/// Glass holding vibrant ink over such glass shows the glass below, not the
+/// page both lie on.
+#[cfg_attr(not(target_os = "macos"), test)]
+fn vibrant_glass_over_glass_shows_the_glass_below() {
+	let below = Rect::new(20.0, 10.0, 160.0, 100.0);
+	let above = Rect::new(60.0, 36.0, 80.0, 48.0);
+	let ink = vibrant(VibrancyLevel::Primary, true);
+	let page = draw(&inked(&[above], &ink), 400, 120).pixel(100, 76).0[0];
+	let glass = draw(&inked(&[below, above], &ink), 400, 120)
+		.pixel(100, 76)
+		.0[0];
+	assert!(glass > page + 10, "{glass} over glass, {page} over the black page");
+}
+
+/// Light primary ink is black on any backdrop: painting it black without
+/// reading the backdrop draws the same.
+#[cfg_attr(not(target_os = "macos"), test)]
+fn black_ink_draws_what_reading_the_backdrop_does() {
+	let rects = [Rect::new(60.0, 36.0, 80.0, 48.0), Rect::new(260.0, 36.0, 80.0, 48.0)];
+	let light = Vibrancy { level: VibrancyLevel::Primary, dark: false };
+	assert!(light.is_black());
+	let read = draw(&inked(&rects, vibrant(light.level, light.dark)), 400, 120);
+	let painted = |bounds| {
+		let mut layer = Layer::new(bounds);
+		layer.filters = vec![Filter::BLACK_INK];
+		layer
+	};
+	let painted = draw(&inked(&rects, painted), 400, 120);
+	for (i, (a, b)) in read.pixels.iter().zip(&painted.pixels).enumerate() {
+		let same = a.0.iter().zip(b.0).all(|(&a, b)| a.abs_diff(b) <= 1);
+		assert!(same, "pixel {} {}: {a:?} != {b:?}", i % 400, i / 400);
+	}
+}
+
 /// Unformed glass leaves the backdrop as it is.
 #[cfg_attr(not(target_os = "macos"), test)]
 fn unformed_glass_changes_nothing() {
@@ -111,5 +201,8 @@ test_gpu::batch!(shared_device_regressions:
 	regular_glass_tones_flat_backdrops_as_measured,
 	batched_glass_keeps_each_region,
 	lens_shows_the_backdrop_from_further_in,
+	glasses_with_vibrant_ink_share_a_blur,
+	vibrant_glass_over_glass_shows_the_glass_below,
+	black_ink_draws_what_reading_the_backdrop_does,
 	unformed_glass_changes_nothing,
 );

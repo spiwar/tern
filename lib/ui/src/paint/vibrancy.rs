@@ -17,7 +17,8 @@
 //! | `secondary` | −0.55 | +0.55 |
 //! | `tertiary` | −0.3 | +0.3 |
 //!
-//! In the light appearance, primary ink is black wherever it is opaque. A
+//! In the light appearance, primary ink is black wherever it is opaque: its
+//! layer is painted black ([`gfx::Filter::BLACK_INK`]) and reads nothing. A
 //! translucent ink (Apple's label color is black at 85%) lets a trace of the
 //! backdrop's hue through. The lighter tiers keep more of the backdrop: a dark
 //! or mid gray tinted by what lies under the glass. In the dark appearance,

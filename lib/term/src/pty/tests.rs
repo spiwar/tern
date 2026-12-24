@@ -996,6 +996,18 @@ fn paste_is_bracketed_when_the_program_asks() {
 }
 
 #[test]
+fn a_pasted_host_event_is_text_and_arrives_whole() {
+	let mut term = echo_back("printf 'ready';", 80);
+	assert!(wait_for_text(&mut term, "ready", Duration::from_secs(10)));
+	term.paste("a\x1b_tsp;e;{\"ev\":\"ack\",\"sf\":\"s:1\"}\x1b\\b", Vec::new());
+	assert!(
+		wait_for_text(&mut term, "{\"ev\":\"ack\",\"sf\":\"s:1\"}", Duration::from_secs(10)),
+		"{}",
+		screen_text(&term)
+	);
+}
+
+#[test]
 fn paste_announces_an_event_in_mode_5522() {
 	let mut term = echo_back("printf '\\033[?5522h';", 80);
 	assert!(wait_until(&mut term, Duration::from_secs(10), |term| term.screen().paste_events()));

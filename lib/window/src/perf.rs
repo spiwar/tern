@@ -521,6 +521,10 @@ impl Window {
 				"presentOther": Self::stats(self.frames.iter().filter(|f| !f.sample.web).map(|f| f.sample.gfx.present_ms).collect()),
 			},
 			"passes": of(|s| f64::from(s.gfx.passes)),
+			// Of `passes`: blurs and other filters, and what gathers backdrops
+			// and shades glass. The rest draw, composite or present.
+			"filterPasses": of(|s| f64::from(s.gfx.filter_passes)),
+			"backdropPasses": of(|s| f64::from(s.gfx.backdrop_passes)),
 			// Draw calls and backdrop results recomputed per frame.
 			"draws": of(|s| f64::from(s.gfx.draws)),
 			"backdrops": of(|s| f64::from(s.gfx.backdrops)),

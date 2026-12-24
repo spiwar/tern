@@ -6,9 +6,10 @@
 //! waits for one to be gone. [`new_session`] and [`in_new_session`] start a
 //! session of its own for this process or for a child about to exec;
 //! [`spawn_detached`] starts a child that outlives this process's session.
-//! On Windows [`age`] says how long ago this process was created, and
-//! [`started`] when another one was; on macOS [`bsd_info`] reads another
-//! process's record and [`children`] lists its children.
+//! On Windows [`kill_on_close`] ties a child's life to this process's, [`age`]
+//! says how long ago this process was created, and [`started`] when another one
+//! was; on macOS [`bsd_info`] reads another process's record and [`children`]
+//! lists its children.
 //!
 //! On the shared I/O runtimes, [`reap`] waits for a child to exit and kills
 //! it after a grace period, [`write_queued`] feeds a child's stdin from a
@@ -658,6 +659,63 @@ pub fn spawn_detached(command: &mut std::process::Command) -> io::Result<std::pr
 		},
 		spawned => spawned,
 	}
+}
+
+/// Whether what a process in a job starts leaves the job.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaving {
+	/// It stays in the job and ends with it.
+	Never,
+	/// It leaves the job and outlives it.
+	Silently,
+}
+
+/// Ends the process behind `child` when the job returned closes, which this
+/// process's exit does however it exits.
+///
+/// `leaving` says what becomes of the processes `child` starts; any it
+/// started before this call were never in the job. `None` when the job can't
+/// be set up.
+#[cfg(windows)]
+#[must_use = "dropping the job ends the process in it"]
+pub fn kill_on_close(
+	child: std::os::windows::io::BorrowedHandle<'_>,
+	leaving: Leaving,
+) -> Option<std::os::windows::io::OwnedHandle> {
+	use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+
+	use windows_sys::Win32::System::JobObjects::{
+		AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+		JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+		JobObjectExtendedLimitInformation, SetInformationJobObject,
+	};
+
+	// SAFETY: no attributes, no name.
+	let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+	if job.is_null() {
+		return None;
+	}
+	// SAFETY: `job` is a fresh handle this function owns.
+	let job = unsafe { OwnedHandle::from_raw_handle(job) };
+	let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+		| match leaving {
+			Leaving::Never => 0,
+			Leaving::Silently => JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+		};
+	// SAFETY: `limits` is the extended limit information the class names,
+	// alive for the call; both handles are open.
+	let joined = unsafe {
+		SetInformationJobObject(
+			job.as_raw_handle(),
+			JobObjectExtendedLimitInformation,
+			(&raw const limits).cast(),
+			size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+		) != 0
+			&& AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0
+	};
+	joined.then_some(job)
 }
 
 /// Makes this process's standard handles ones its children do not inherit

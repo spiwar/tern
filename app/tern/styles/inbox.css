@@ -24,6 +24,9 @@
 			--leave: 200ms;
 			/* how far behind the column a section sets off (tnIbSec) */
 			--ib-lag: 28px 0;
+			/* how far the column slides, past the edge by the sheet's shadow, so
+	   none of it shows at either end */
+			--ib-slide: calc(100% + 40px) 0;
 		}
 	}
 }
@@ -136,21 +139,26 @@
 			animation: tnIbClose var(--leave) var(--ease) both;
 		}
 	}
-	/* past the edge by the sheet's shadow, so none of it shows at either end */
 	@keyframes tnIbOpen {
 		from {
-			translate: calc(100% + 40px) 0;
+			translate: var(--ib-slide);
 		}
 	}
 	@keyframes tnIbClose {
 		to {
-			translate: calc(100% + 40px) 0;
+			translate: var(--ib-slide);
 		}
 	}
 	/* the dock layout stands the sheet on the dock as one ink body, rising out
-   of the bell (inbox.rs place, dock.css), its sections rising with it */
+   of the bell (inbox.rs place, dock.css), its sections rising with it. There
+   the slide goes nowhere but still runs: it keeps a closing sheet drawn until
+   the ink is back in the bell. A window so wide that the sheet clears the
+   dock's end (no .docked) keeps the slide */
 	html.lay-dock .tn-ib {
 		--ib-lag: 0 6px;
+		&.docked {
+			--ib-slide: 0 0;
+		}
 	}
 
 	.tn-ib-list {

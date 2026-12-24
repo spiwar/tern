@@ -36,7 +36,8 @@ def test_nested_props_are_snapshotted(connected: Session, term: Term) -> None:
 
 def test_unknown_kitty_functional_codes_are_not_text() -> None:
     decoder = KeyDecoder()
-    assert decoder.feed(b"\x1b[57364u\x1b[63743u") == []
+    assert decoder.feed(b"\x1b[57364u\x1b[57454u") == []
+    assert decoder.feed(b"\x1b[57504u") == [Key("\ue0a0", "\ue0a0")]
     assert decoder.feed("😀界".encode()) == [Key("😀", "😀"), Key("界", "界")]
 
 

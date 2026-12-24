@@ -89,7 +89,7 @@ use std::{
 	collections::{HashMap, HashSet},
 	fmt::Write as _,
 	io::Read as _,
-	path::Path,
+	path::{Path, PathBuf},
 	time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -387,7 +387,8 @@ impl RelayText {
 /// fingerprint of the message group's text and its occurrence; Codex resolves
 /// it against the item ids of its turns (its agent message chunks carry the
 /// item id) and forks after the turn holding it, falling back to the
-/// fingerprint of an agent message's text. Both read the same id: the
+/// fingerprint of an agent message's text. Antigravity resolves only the id
+/// (`step-<n>`) and forks after the turn holding it. All read the same id: the
 /// `messageId` of the turn's last text block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForkPoint {
@@ -484,6 +485,10 @@ pub struct Transcript {
 	next:          u64,
 	/// The prefix the first edited prompt must bring to a fresh session.
 	rewind_prefix: usize,
+	/// The open session's first entry. Those before it were kept from one it
+	/// replaced: it doesn't hold their messages, and may use their ids again
+	/// (Antigravity's count its steps).
+	session_start: usize,
 	/// The streaming turn's index.
 	live:          Option<usize>,
 	/// The live turn's earlier segments (entry indices, oldest first): each
@@ -524,6 +529,9 @@ pub struct Transcript {
 	codex_archive: bool,
 	/// Session-level state the updates carry.
 	pub session:   Session,
+	/// The pictures this Antigravity subagent's calls looked at, by call, until
+	/// its transcript opens ([`Transcript::show_pictures`]).
+	pub pictures:  Vec<(String, PathBuf)>,
 }
 
 impl Transcript {
@@ -674,6 +682,7 @@ impl Transcript {
 	fn reset(&mut self, keep: usize) {
 		self.items.truncate(keep);
 		self.rewind_prefix = self.items.len();
+		self.session_start = self.items.len();
 		self.live = None;
 		self.segments.clear();
 		self.submission = None;
@@ -958,10 +967,10 @@ impl Transcript {
 		}
 		match update {
 			acp::SessionUpdate::AgentMessageChunk(chunk) => {
-				self.sub_chunk(&parent, chunk.content, false);
+				self.sub_chunk(&parent, chunk.content, false, now);
 			},
 			acp::SessionUpdate::AgentThoughtChunk(chunk) => {
-				self.sub_chunk(&parent, chunk.content, true);
+				self.sub_chunk(&parent, chunk.content, true, now);
 			},
 			acp::SessionUpdate::ConfigOptionUpdate(update) => {
 				let model = crate::config::select_of(
@@ -1075,7 +1084,7 @@ impl Transcript {
 				if !assistant_only(&chunk.content) {
 					let message = chunk.message_id.map(|m| m.0.to_string());
 					match self.known_parent(meta_parent(chunk.meta.as_ref())) {
-						Some(parent) => self.sub_chunk(&parent, chunk.content, false),
+						Some(parent) => self.sub_chunk(&parent, chunk.content, false, now),
 						None => self.agent_chunk(chunk.content, message, now, blob),
 					}
 				}
@@ -1083,7 +1092,7 @@ impl Transcript {
 			acp::SessionUpdate::AgentThoughtChunk(chunk) => {
 				if !assistant_only(&chunk.content) {
 					match self.known_parent(meta_parent(chunk.meta.as_ref())) {
-						Some(parent) => self.sub_chunk(&parent, chunk.content, true),
+						Some(parent) => self.sub_chunk(&parent, chunk.content, true, now),
 						None => {
 							if let acp::ContentBlock::Text(t) = chunk.content {
 								let message = chunk.message_id.map(|m| m.0.to_string());
@@ -1097,7 +1106,8 @@ impl Transcript {
 				if let Some(entries) = ext::steps(call.name.as_deref(), call.raw_input.as_ref()) {
 					self.plan(entries, now);
 				} else {
-					let parent = meta_parent(call.meta.as_ref());
+					let parent =
+						meta_parent(call.meta.as_ref()).or_else(|| self.agy_caller(&call.tool_call_id.0));
 					self.tool_call(call, parent, now, blob);
 				}
 			},
@@ -1106,7 +1116,8 @@ impl Transcript {
 				if let Some(entries) = ext::steps(fields.name.as_deref(), fields.raw_input.as_ref()) {
 					self.plan(entries, now);
 				} else {
-					let parent = meta_parent(update.meta.as_ref());
+					let parent = meta_parent(update.meta.as_ref())
+						.or_else(|| self.agy_caller(&update.tool_call_id.0));
 					self.tool_update(update, parent, now, blob);
 				}
 			},
@@ -1460,14 +1471,18 @@ impl Transcript {
 	/// differ only by a `:segment:<n>` suffix are one message, and a steer
 	/// splitting a turn into segments doesn't split its messages, as Claude
 	/// groups them), and its occurrence counts the distinct messages with the
-	/// same text before it in the transcript, plus one. `None` for an entry
-	/// that isn't a turn or a turn without such a block.
+	/// same text before it in the session, plus one. `None` for an entry that
+	/// isn't a turn of the open session or a turn without such a block.
 	pub fn fork_point(&self, index: usize) -> Option<ForkPoint> {
+		if index < self.session_start {
+			return None;
+		}
 		let Entry::Turn(turn) = self.get(index)? else {
 			return None;
 		};
 		let message_id = turn.last_message()?.to_owned();
-		let messages = assistant_messages(self.items.iter().filter_map(|item| match &item.entry {
+		let session = &self.items[self.session_start..];
+		let messages = assistant_messages(session.iter().filter_map(|item| match &item.entry {
 			Entry::Turn(turn) => Some(&**turn),
 			_ => None,
 		}));
@@ -1485,7 +1500,9 @@ impl Transcript {
 	}
 
 	/// Cut immediately before the chosen prompt. Even a capable adapter
-	/// can omit a message id, in which case a native cut isn't possible.
+	/// can omit a message id, in which case a native cut isn't possible. Nor
+	/// is it right after a prompt that got no answer of its own (a steer
+	/// before any output): the cut would drop that prompt too.
 	pub fn rewind_point(&self, index: usize, can_cut: bool) -> Option<Rewind> {
 		self.user_text(index)?;
 		let earlier = &self.items[..index];
@@ -1498,7 +1515,7 @@ impl Transcript {
 		if can_cut
 			&& let Some(turn) = earlier
 				.iter()
-				.rposition(|item| matches!(item.entry, Entry::Turn(_)))
+				.rposition(|item| matches!(item.entry, Entry::User(_) | Entry::Turn(_)))
 			&& let Some(point) = self.fork_point(turn)
 		{
 			return Some(Rewind::At(point));
@@ -1750,7 +1767,7 @@ impl Transcript {
 	}
 
 	/// A subagent's message or thought chunk for call `parent`.
-	fn sub_chunk(&mut self, parent: &str, content: acp::ContentBlock, thought: bool) {
+	fn sub_chunk(&mut self, parent: &str, content: acp::ContentBlock, thought: bool, now: u64) {
 		if assistant_only(&content) {
 			return;
 		}
@@ -1773,7 +1790,7 @@ impl Transcript {
 		if let Some(range) = range
 			&& let Some(stream) = self.stream_mut(parent)
 		{
-			stream.chunk(range, thought);
+			stream.chunk(range, thought, now);
 		}
 	}
 }
@@ -1989,6 +2006,10 @@ fn shown(content: Vec<acp::ToolCallContent>) -> Vec<acp::ToolCallContent> {
 /// The largest local image a `resource_link` uploads.
 const LINKED_IMAGE_MAX: u64 = 20 << 20;
 
+/// How Antigravity's `read_file` answers for an image: the model sees it, the
+/// client only gets `Showing binary file of type image/png (…)`.
+const LOOKED_AT_IMAGE: &str = "Showing binary file of type image/";
+
 /// The longest side, in px, of a raster image Tern draws
 /// (`docs/src/elements/data.md`).
 const DRAWN_SIDE_MAX: u32 = 4096;
@@ -2001,7 +2022,8 @@ const DRAWN_SVG_MAX: usize = 256 << 10;
 /// (content index, blob id) in order. `read` is the file a read call read
 /// ([`read_image`]): it stands in for the first `image` item when Tern draws
 /// it, as agents send the model a re-encoded copy (rescaled, recompressed,
-/// sometimes flattened).
+/// sometimes flattened), and for the text Antigravity sends instead of one
+/// ([`LOOKED_AT_IMAGE`]).
 fn upload(
 	content: &[acp::ToolCallContent],
 	mut read: Option<&Path>,
@@ -2015,10 +2037,13 @@ fn upload(
 				return None;
 			};
 			let id = match &c.content {
+				acp::ContentBlock::Text(text) if text.text.starts_with(LOOKED_AT_IMAGE) => read
+					.take()
+					.and_then(drawn_image)
+					.and_then(|(bytes, mime)| blob(bytes, mime)),
 				acp::ContentBlock::Image(image) => read
 					.take()
-					.and_then(local_image)
-					.filter(|(bytes, mime)| drawable(bytes, mime))
+					.and_then(drawn_image)
 					.and_then(|(bytes, mime)| blob(bytes, mime))
 					.or_else(|| {
 						let bytes =
@@ -2037,8 +2062,9 @@ fn upload(
 }
 
 /// The image file a live `read` call read, by its first location, else its
-/// `file_path` / `path` input: an absolute path [`image_mime`] knows. `None`
-/// on replay (`live` false), as the file may have changed since.
+/// `file_path` / `path` input (`Path` for Antigravity): an absolute path
+/// [`image_mime`] knows. `None` on replay (`live` false), as the file may
+/// have changed since.
 fn read_image(tool: &Tool, live: bool) -> Option<&Path> {
 	if !live || tool.name != "read" {
 		return None;
@@ -2049,7 +2075,8 @@ fn read_image(tool: &Tool, live: bool) -> Option<&Path> {
 		.first()
 		.map(|l| l.path.as_path())
 		.or_else(|| input?.get("file_path")?.as_str().map(Path::new))
-		.or_else(|| input?.get("path")?.as_str().map(Path::new))?;
+		.or_else(|| input?.get("path")?.as_str().map(Path::new))
+		.or_else(|| input?.get("Path")?.as_str().map(Path::new))?;
 	image_mime(path).is_some().then_some(path)
 }
 
@@ -2069,6 +2096,12 @@ fn local_image(path: &Path) -> Option<(Vec<u8>, &'static str)> {
 			None
 		},
 	}
+}
+
+/// The image file at `path`, if Tern draws it ([`local_image`],
+/// [`drawable`]).
+fn drawn_image(path: &Path) -> Option<(Vec<u8>, &'static str)> {
+	local_image(path).filter(|(bytes, mime)| drawable(bytes, mime))
 }
 
 /// Whether Tern draws `bytes` of type `mime`: any raster format

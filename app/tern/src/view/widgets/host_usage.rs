@@ -34,7 +34,7 @@ pub(in crate::view::widgets) struct HostUsage {
 	/// Its last report, the providers named with the host.
 	pub(in crate::view::widgets) report: Option<Report>,
 	/// Why the last run brought no report.
-	pub(super) failed: Option<String>,
+	pub(super) failed: Option<OmpFailure>,
 }
 
 /// Asks every connected host but this machine whose report is missing or
@@ -135,15 +135,13 @@ impl HostUsage {
 			}
 			self.fetched = Some(Instant::now());
 			let report = result
-				.map_err(|why| why.to_string())
-				.and_then(|doc| crate::usage::read(&doc).map_err(|why| why.to_string()));
+				.and_then(|doc| crate::usage::read(&doc).map_err(|error| crate::usage::unread(&error)));
 			match report {
 				Ok(mut report) => {
 					// The host's clock may run ahead of this one.
 					report.generated = Some(report.generated.map_or(now, |at| at.min(now)));
 					for provider in &mut report.providers {
-						provider.name.push_str(" · ");
-						provider.name.push_str(name);
+						provider.at_host(name);
 					}
 					if let Some(last) = &self.report {
 						report.hold(last, now);
@@ -177,6 +175,8 @@ impl HostUsage {
 
 #[cfg(test)]
 mod tests {
+	use std::path::PathBuf;
+
 	use serde_json::{Value, json};
 
 	use super::*;
@@ -186,7 +186,13 @@ mod tests {
 			omp::{OmpReply, OmpRequest},
 			wire::{OMP_USAGE_LEVEL, Reply, Request},
 		},
-		view::widgets::feeds::Source,
+		session::Session,
+		settings::Settings,
+		view::{
+			Tern,
+			widgets::{cards, feeds::Source},
+		},
+		widgets::Placed,
 	};
 
 	const NOW: Timestamp = Timestamp::UNIX_EPOCH;
@@ -316,7 +322,7 @@ mod tests {
 	#[test]
 	fn a_host_that_never_reported_says_why() {
 		let (client, sent) = recording(OMP_USAGE_LEVEL, None);
-		let mut feeds = Feeds { failed: Some("omp isn't installed".into()), ..Feeds::default() };
+		let mut feeds = Feeds { failed: Some(OmpFailure::Missing), ..Feeds::default() };
 		feeds.ask_hosts(&[(1, Some(&client))], false, NOW);
 		let (id, ticket, _) = asked(&sent)[0];
 		answer(&client, id, ticket, Err(OmpFailure::Exited("no login".into())));
@@ -325,6 +331,78 @@ mod tests {
 		assert_eq!(feeds.failure(None).as_deref(), Some("omp isn't installed\nLoft: no login"));
 		feeds.host = 1;
 		assert_eq!(feeds.failure(None).as_deref(), Some("Loft: no login\nomp isn't installed"));
+	}
+
+	#[test]
+	fn a_hosts_failure_is_told_in_the_usage_widgets_words() {
+		let (client, sent) = recording(OMP_USAGE_LEVEL, None);
+		let mut feeds = Feeds::default();
+		let german = stencil_i18n::Locale::parse("de").unwrap();
+		for (why, english, told) in [
+			(OmpFailure::Missing, "omp isn't installed", "omp ist nicht installiert"),
+			(
+				OmpFailure::Unread,
+				"omp's usage report didn't read",
+				"Der Nutzungsbericht von omp konnte nicht gelesen werden",
+			),
+			(
+				OmpFailure::Failed { status: "exit status: 1".into() },
+				"omp failed (exit status: 1)",
+				"omp ist fehlgeschlagen (exit status: 1)",
+			),
+			(OmpFailure::Timeout { ms: 60_000 }, "omp didn't answer", "omp hat nicht geantwortet"),
+			(
+				OmpFailure::Start("denied".into()),
+				"can't run omp: denied",
+				"omp kann nicht ausgeführt werden: denied",
+			),
+			(OmpFailure::Exited("no login".into()), "no login", "no login"),
+		] {
+			feeds.ask_hosts(&[(1, Some(&client))], true, NOW);
+			let &(id, ticket, _) = asked(&sent).last().unwrap();
+			answer(&client, id, ticket, Err(why));
+			take(&mut feeds);
+			assert_eq!(feeds.failure(None), Some(format!("Loft: {english}")));
+			stencil_i18n::with_locale(german.clone(), || {
+				assert_eq!(feeds.failure(None), Some(format!("Loft: {told}")));
+			});
+		}
+	}
+
+	/// The card tells a missing omp from a failed one in every language.
+	#[test]
+	fn the_card_says_no_usage_only_where_no_omp_is_installed() {
+		let german = stencil_i18n::Locale::parse("de").unwrap();
+		stencil_i18n::with_locale(german, || {
+			for (why, says) in [
+				(OmpFailure::Missing, vec!["Keine Nutzung"]),
+				(OmpFailure::Unread, vec![
+					"omp hat keine Nutzungsdaten gemeldet. Aktualisiere die Anzeige, um sie erneut \
+					 abzufragen.",
+					"omp ist nicht installiert\nLoft: Der Nutzungsbericht von omp konnte nicht gelesen \
+					 werden",
+				]),
+			] {
+				let (client, sent) = recording(OMP_USAGE_LEVEL, None);
+				let mut feeds = Feeds { failed: Some(OmpFailure::Missing), ..Feeds::default() };
+				feeds.ask_hosts(&[(1, Some(&client))], true, NOW);
+				let (id, ticket, _) = asked(&sent)[0];
+				answer(&client, id, ticket, Err(why));
+				take(&mut feeds);
+
+				let settings =
+					Settings { widgets: vec![Placed::new("usage:anthropic")], ..Settings::default() };
+				let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+				app.widgets.feeds = feeds;
+				app.ui.set_viewport(1280.0, 800.0, 1.0);
+				app.render();
+				assert!(cards::open(&mut app, "usage:anthropic"));
+				app.render();
+				let said = app.ui.query_all(".wgc-usage-empty span").unwrap();
+				let said: Vec<_> = said.iter().map(|&n| app.ui.text_content(n)).collect();
+				assert_eq!(said, says);
+			}
+		});
 	}
 
 	#[test]

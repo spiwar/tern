@@ -13,6 +13,7 @@ mod x11;
 
 use std::{borrow::Cow, path::PathBuf};
 
+pub use self::wayland::hold_restores;
 use crate::{
 	Display, Failure, FailureKind,
 	proto::SessionEnv,

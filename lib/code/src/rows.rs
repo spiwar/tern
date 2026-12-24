@@ -57,7 +57,9 @@ impl CodeView {
 			let mut row = self.anchor_row();
 			let end = row + view_rows + limits::OVERSCAN as u64;
 			while row < end.min(self.text.map.rows()) {
-				let (line, _) = self.text.map.line_of(row);
+				let Some(line) = self.text.map.line_to_wrap(row) else {
+					break;
+				};
 				if self.text.map.measure(&doc.text, line) != 0 && held.contains(&line) {
 					reshaped.push(line);
 				}
@@ -212,7 +214,9 @@ impl CodeView {
 		let mut long: SmallVec<[usize; 8]> = SmallVec::new();
 		let mut row = rows.start;
 		while row < rows.end {
-			let (line, _) = self.text.map.line_of(row);
+			let Some(line) = self.text.map.line_to_wrap(row) else {
+				break;
+			};
 			if doc.text.line_range(line).len() > limits::WRAP_SYNC_BYTES {
 				long.push(line);
 			}

@@ -287,13 +287,11 @@
 	}
 }
 .tbl {
-	/* what the first column paints over the columns scrolling under it */
-	--tbl-bg: var(--bg-4);
 	margin: 4px 0 22px;
 	border-radius: 12px;
 	box-shadow: 0 0 0 1px var(--l2);
 	overflow: auto;
-	background: var(--tbl-bg);
+	background: var(--bg-4);
 	scroll-timeline-name: --tbl;
 	scroll-timeline-axis: inline;
 }
@@ -305,22 +303,23 @@
 		width: 100%;
 		border-collapse: collapse;
 		-stencil-table-shrink: widest;
-		/* short of room a column keeps a readable width and the table scrolls (.tbl) */
-		-stencil-table-floor: min(14em, 45%);
+		/* prose never reads narrower than this: the table scrolls instead (.tbl) */
+		-stencil-table-floor: min(22em, 45%);
+		/* what prose gets before other columns unwrap, and any column once the table scrolls: with the
+		   floor of the pinned column it fills the view */
+		-stencil-table-measure: min(28em, 55%);
 		font-size: 13px;
 		line-height: 1.5;
 	}
-	/* a table wider than its box scrolls under its first column, which stays; a rule marks the
-	   edge once anything is under it (the --tbl timeline is inactive while everything fits) */
+	/* a table wider than its box scrolls under its first column, which stays; once anything is
+	   under it, it takes the composer's veil and blur, and a rule marks the edge (the --tbl
+	   timeline is inactive while everything fits) */
 	tr:not(.md-det) > :is(th, td):first-child {
 		position: sticky;
 		left: 0;
 		z-index: 1;
 		animation: tbl-pin linear both;
 		animation-timeline: --tbl;
-	}
-	td:first-child {
-		background: var(--tbl-bg);
 	}
 	th {
 		text-align: left;
@@ -347,6 +346,8 @@
 @keyframes tbl-pin {
 	1%,
 	to {
+		background-color: var(--composer-face);
+		backdrop-filter: var(--composer-filter);
 		box-shadow: 1px 0 0 var(--l2);
 	}
 }

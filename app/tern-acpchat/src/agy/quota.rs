@@ -13,6 +13,8 @@ use stencil_acp::{
 	ext::{QuotaMeter, QuotaPool, QuotaStatus},
 	launch::Spec,
 };
+#[cfg(windows)]
+use stencil_os::process::Leaving;
 use stencil_thread::{Qos, Wake};
 use tokio::io::AsyncReadExt as _;
 
@@ -23,7 +25,6 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) struct Reader {
 	pending: Option<flume::Receiver<Option<QuotaStatus>>>,
 	last:    Option<Instant>,
-	discard: bool,
 }
 
 impl Reader {
@@ -41,24 +42,22 @@ impl Reader {
 		let command = spec.command(cwd);
 		let (tx, rx) = flume::bounded(1);
 		self.pending = Some(rx);
-		self.discard = false;
 		stencil_os::io(Qos::Utility).spawn(async move {
 			let _ = tx.send(run(command, TIMEOUT).await);
 			wake.wake();
 		});
 	}
 
+	/// Forgets the run under way, whose account may be gone, and lets the next
+	/// one start at once.
 	pub(crate) fn discard(&mut self) {
-		self.discard = true;
+		self.pending = None;
 		self.last = None;
 	}
 
 	pub(crate) fn take(&mut self) -> Option<QuotaStatus> {
 		let result = self.pending.as_ref()?.try_recv().ok()?;
 		self.pending = None;
-		if self.discard {
-			return None;
-		}
 		let status = result?;
 		self.last = Some(Instant::now());
 		Some(status)
@@ -96,7 +95,11 @@ async fn run(mut command: Command, timeout: Duration) -> Option<QuotaStatus> {
 		.spawn()
 		.ok()?;
 	#[cfg(windows)]
-	let _job = job(&child)?;
+	let _job = {
+		// SAFETY: `child` is not reaped yet and owns the handle past this block.
+		let handle = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(child.raw_handle()?) };
+		stencil_os::process::kill_on_close(handle, Leaving::Never)?
+	};
 	let mut stdout = child.stdout.take()?.take(LIMIT + 1);
 	let mut bytes = Vec::new();
 	// Read to EOF before waiting. A descendant holding the pipe open must
@@ -121,37 +124,6 @@ async fn run(mut command: Command, timeout: Duration) -> Option<QuotaStatus> {
 			None
 		},
 	}
-}
-
-#[cfg(windows)]
-fn job(child: &tokio::process::Child) -> Option<std::os::windows::io::OwnedHandle> {
-	use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
-
-	use windows_sys::Win32::System::JobObjects::{
-		AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-		JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-		SetInformationJobObject,
-	};
-	// SAFETY: unnamed job with default attributes.
-	let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-	if handle.is_null() {
-		return None;
-	}
-	// SAFETY: the fresh job handle belongs to this function.
-	let job = unsafe { OwnedHandle::from_raw_handle(handle) };
-	let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-	// SAFETY: both handles are open and limits matches the class and size.
-	let joined = unsafe {
-		SetInformationJobObject(
-			job.as_raw_handle(),
-			JobObjectExtendedLimitInformation,
-			(&raw const limits).cast(),
-			size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-		) != 0
-			&& AssignProcessToJobObject(job.as_raw_handle(), child.raw_handle()?) != 0
-	};
-	joined.then_some(job)
 }
 
 #[derive(Deserialize)]
@@ -287,6 +259,35 @@ echo '{OUTPUT}'
 	}
 
 	#[cfg(unix)]
+	#[test]
+	fn agy_quota_of_the_next_account_does_not_wait_for_the_last_ones() {
+		use std::os::unix::fs::PermissionsExt as _;
+		let dir = tempfile::tempdir().unwrap();
+		let program = dir.path().join("agy");
+		let first = dir.path().join("first");
+		std::fs::write(
+			&program,
+			format!("#!/bin/sh\n[ -e first ] || {{ : > first; exec sleep 5; }}\necho '{OUTPUT}'\n"),
+		)
+		.unwrap();
+		std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+		let spec = Spec { program, args: vec![], env: vec![] };
+		let (tx, rx) = flume::unbounded();
+		let mut reader = Reader::default();
+		let wake = Wake::Channel(tx);
+		reader.start(&spec, dir.path(), true, wake.clone());
+		let deadline = Instant::now() + Duration::from_secs(30);
+		while !first.exists() {
+			assert!(Instant::now() < deadline, "the first run never started");
+			std::thread::sleep(Duration::from_millis(1));
+		}
+		reader.discard();
+		reader.start(&spec, dir.path(), true, wake);
+		rx.recv_timeout(Duration::from_secs(30)).unwrap();
+		assert_eq!(reader.take(), parse(OUTPUT.as_bytes()));
+	}
+
+	#[cfg(unix)]
 	#[tokio::test]
 	async fn agy_quota_silently_refuses_login_nonzero_exit_and_oversize() {
 		for script in [
@@ -307,8 +308,8 @@ echo '{OUTPUT}'
 		let mut command = Command::new("/bin/sh");
 		command
 			.current_dir(dir.path())
-			.args(["-c", "(sleep 5) & echo $! > child; wait"]);
-		assert_eq!(run(command, Duration::from_millis(400)).await, None);
+			.args(["-c", "(sleep 60) & echo $! > child; wait"]);
+		assert_eq!(run(command, Duration::from_secs(2)).await, None);
 		let pid = std::fs::read_to_string(dir.path().join("child"))
 			.unwrap()
 			.trim()

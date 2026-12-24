@@ -872,6 +872,11 @@ pub enum Filter {
 }
 
 impl Filter {
+	/// Ink drawn black, its coverage kept: what [`Layer::vibrancy`] draws
+	/// where it [is black](Vibrancy::is_black).
+	pub const BLACK_INK: Self =
+		Self::ColorMatrix([[0.0; 5], [0.0; 5], [0.0; 5], [0.0, 0.0, 0.0, 1.0, 0.0]]);
+
 	/// Local region outside which this filter preserves its input, if bounded.
 	pub fn area(&self) -> Option<Rect> {
 		match self {
@@ -1037,6 +1042,13 @@ impl Vibrancy {
 			(VibrancyLevel::Secondary, true) => 0.55,
 			(VibrancyLevel::Tertiary, true) => 0.3,
 		}
+	}
+
+	/// Whether the ink is black whatever lies under it (its [`Self::bias`]
+	/// takes white to black): [`Filter::BLACK_INK`] then draws the same
+	/// without reading the backdrop.
+	pub const fn is_black(self) -> bool {
+		self.bias() <= -1.0
 	}
 }
 

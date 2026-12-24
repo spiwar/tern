@@ -403,6 +403,40 @@ fn breaks_words(tree: &Tree<'_>, cell: NodeId) -> bool {
 		&& matches!(style::white_space(cs), text::WhiteSpace::Normal | text::WhiteSpace::PreWrap)
 }
 
+/// The width at which every cell of a column wraps to two lines at most, given
+/// its longest word `min` and longest line `max` (padding in both): a first
+/// line left short by more than a word would have taken that word.
+const fn two_lines(min: f32, max: f32) -> f32 {
+	min.midpoint(max)
+}
+
+/// Widens the columns wanting more than `measure` toward it, each by the same
+/// fraction of what it lacks, by `spare` in all at most.
+fn give_prose(min: &mut [f32], max: &[f32], measure: f32, spare: f32) {
+	let lacks = |lo: f32, hi: f32| {
+		if hi > measure {
+			(measure - lo).max(0.0)
+		} else {
+			0.0
+		}
+	};
+	let short: f32 = min.iter().zip(max).map(|(&lo, &hi)| lacks(lo, hi)).sum();
+	if short <= 0.0 {
+		return;
+	}
+	let part = (spare / short).min(1.0);
+	for (lo, &hi) in min.iter_mut().zip(max) {
+		*lo += lacks(*lo, hi) * part;
+	}
+}
+
+/// Whether cell `cell` stays in view as its table scrolls sideways (`position:
+/// sticky` with a `left` or `right`), covering the columns under it.
+fn pins_column(tree: &Tree<'_>, cell: NodeId) -> bool {
+	let cs = &tree.doc.nodes[cell].style.computed;
+	cs.is(P::Position, K::Sticky) && !(cs.is(P::Left, K::Auto) && cs.is(P::Right, K::Auto))
+}
+
 /// Lays out table `table` (out of line: see `Tree::leaf`).
 #[inline(never)]
 pub(super) fn compute(tree: &mut Tree<'_>, table: NodeId, inputs: LayoutInput) -> LayoutOutput {
@@ -486,10 +520,32 @@ pub(super) fn compute(tree: &mut Tree<'_>, table: NodeId, inputs: LayoutInput) -
 	}
 	// `-stencil-table-floor`: a column wanting more than the floor keeps at
 	// least that much, so short of room the table overflows (its scroller
-	// scrolls) rather than squeezing prose to a few words a line.
-	if let Some(floor) = cs.px_opt(P::StencilTableFloor, basis) {
-		for (lo, &hi) in min.iter_mut().zip(&max) {
-			*lo = lo.max(hi.min(floor));
+	// scrolls) rather than squeezing prose to a few words a line. One whose
+	// lines fit on two in less gives up the rest, unless it is short (half
+	// the floor) and stays whole.
+	let floor = cs.px_opt(P::StencilTableFloor, basis).unwrap_or(0.0);
+	for (lo, &hi) in min.iter_mut().zip(&max) {
+		*lo = lo.max(hi.min(floor).min(two_lines(*lo, hi).max(floor / 2.0)));
+	}
+	// `-stencil-table-measure`: a table that overflows its container gives its
+	// columns up to this much; one that fits gives it to its prose before other
+	// columns unwrap. Measured against the container, not `room`: the pass that
+	// places the table gets its overflowing width as `known_dimensions`.
+	if let Some(measure) = cs.px_opt(P::StencilTableMeasure, basis)
+		&& let Some(container) = inputs.parent_size.width
+	{
+		let sum: f32 = min.iter().sum();
+		let container = container - inset_w - spacing_total;
+		if sum > container {
+			let mut wanted = vec![measure; columns];
+			for slot in slots.iter().filter(|slot| pins_column(tree, slot.cell)) {
+				wanted[slot.col..slot.col + slot.cols].fill(floor);
+			}
+			for ((lo, &hi), wanted) in min.iter_mut().zip(&max).zip(wanted) {
+				*lo = lo.max(hi.min(wanted));
+			}
+		} else {
+			give_prose(&mut min, &max, measure, (container.min(room) - sum).max(0.0));
 		}
 	}
 	for (c, &lo) in cols.iter_mut().zip(&min) {

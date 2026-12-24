@@ -376,15 +376,12 @@ impl State {
 		let i = index as usize;
 		let bits = &mut self.overridden[i / u64::BITS as usize];
 		let bit = 1 << (i % u64::BITS as usize);
-		self.table[i] = match color {
-			Some(color) => {
-				*bits |= bit;
-				color
-			},
-			None => {
-				*bits &= !bit;
-				theme.palette[i]
-			},
+		self.table[i] = if let Some(color) = color {
+			*bits |= bit;
+			color
+		} else {
+			*bits &= !bit;
+			theme.palette[i]
 		};
 	}
 
@@ -644,6 +641,21 @@ impl Palette {
 		let mut replies = Vec::new();
 		match code {
 			4 => {
+				// Fast path for the common single `index;spec` pair without
+				// allocating a `Vec<&str>`.
+				if let Some((index, value)) = spec.split_once(';')
+					&& !value.contains(';')
+				{
+					if let Ok(index) = index.trim().parse::<u8>() {
+						if value == "?" {
+							replies.push(format!("4;{index};{}", serialize_16(self.palette(index))));
+						} else if let Some(color) = kitty::parse(value) {
+							self.state.set_indexed(index, Some(color), &self.theme);
+							self.dirty = true;
+						}
+					}
+					return replies;
+				}
 				let parts: Vec<&str> = spec.split(';').collect();
 				if !parts.len().is_multiple_of(2) {
 					return replies;

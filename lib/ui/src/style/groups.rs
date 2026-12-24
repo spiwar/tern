@@ -218,6 +218,7 @@ const GROUPS: &[&[Property]] = {
 			P::StencilTableShrink,
 			P::StencilTableBreak,
 			P::StencilTableFloor,
+			P::StencilTableMeasure,
 			P::FieldSizing,
 		],
 		&[

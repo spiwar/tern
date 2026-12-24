@@ -68943,203 +68943,254 @@ zh-Hant = "意外回應：{other}"
 [sqlite.execute_log.one_entry]
 en = "1 entry"
 tr = "1 kayıt"
+zh-Hans = "1 条记录"
 
 [sqlite.execute_log.log_tab]
 en = "Log"
 tr = "Günlük"
+zh-Hans = "日志"
 
 [sqlite.plot_phone.kind_bars]
 en = "Bars"
 tr = "Çubuk"
+zh-Hans = "条形图"
 
 [sqlite.plot_phone.kind_line]
 en = "Line"
 tr = "Çizgi"
+zh-Hans = "折线图"
 
 [sqlite.plot_phone.kind_points]
 en = "Points"
 tr = "Noktalar"
+zh-Hans = "散点图"
 
 [sqlite.plot_phone.kind_stacked]
 en = "Stacked"
 tr = "Yığılmış"
+zh-Hans = "堆叠图"
 
 [sqlite.phone_sheets.options]
 en = "Options"
 tr = "Seçenekler"
+zh-Hans = "选项"
 
 [sqlite.phone_sheets.pinned]
 en = "Pinned"
 tr = "Sabitlenen"
+zh-Hans = "已固定"
 
 [sqlite.phone_sheets.shown]
 en = "Shown"
 tr = "Görünenler"
+zh-Hans = "已显示"
 
 [sqlite.phone_sheets.go]
 en = "Go"
 tr = "Git"
+zh-Hans = "跳转"
 
 [sqlite.phone_sheets.number]
 en = "Number"
 tr = "Sayı"
+zh-Hans = "数值"
 
 [sqlite.dialogs_select_items.all_columns_chosen]
 en = "All columns chosen"
 tr = "Tüm sütunlar seçildi"
+zh-Hans = "已选择所有列"
 
 [sqlite.dialogs_select_items.none_yet]
 en = "None yet"
 tr = "Henüz seçim yapılmadı"
+zh-Hans = "暂无"
 
 [sqlite.database.reopen_writable]
 en = "Reopen writable"
 tr = "Yazılabilir olarak yeniden aç"
+zh-Hans = "以可写方式重新打开"
 
 [sqlite.database.reopen_read_only]
 en = "Reopen read-only"
 tr = "Salt okunur olarak yeniden aç"
+zh-Hans = "以只读方式重新打开"
 
 [sqlite.cell.overwrite]
 en = "Overwrite"
 tr = "Üzerine yaz"
+zh-Hans = "覆盖"
 
 [sqlite.cell.overwrite_hint]
 en = "Typing overwrites; click (or press Insert) to insert instead"
 tr = "Yazdıklarınız mevcut metnin üzerine yazılır. Araya eklemek için tıklayın veya Insert tuşuna basın."
+zh-Hans = "输入时覆盖内容；点击此处或按 Insert 键可切换为插入模式"
 
 [sqlite.cell.insert_hint]
 en = "Typing inserts; click (or press Insert) to overwrite instead"
 tr = "Yazdıklarınız mevcut metnin arasına eklenir. Üzerine yazmak için tıklayın veya Insert tuşuna basın."
+zh-Hans = "输入时插入内容；点击此处或按 Insert 键可切换为覆盖模式"
 
 [sqlite.cell.choose_file_to_reference]
 en = "Choose a file to reference"
 tr = "Yolunu eklemek istediğiniz dosyayı seçin"
+zh-Hans = "选择要引用的文件"
 
 [sqlite.cell.choose_file_to_import]
 en = "Choose a file to import"
 tr = "İçe aktarılacak dosyayı seçin"
+zh-Hans = "选择要导入的文件"
 
 [sqlite.cell.reference]
 en = "Reference"
 tr = "Dosya yolunu ekle"
+zh-Hans = "引用"
 
 [sqlite.dialogs_edit_table.create_subtitle]
 en = "Fields, keys and constraints of a new table"
 tr = "Yeni tablonun alanları, anahtarları ve kısıtlamaları"
+zh-Hans = "设置新表的字段、键和约束"
 
 [sqlite.dialogs_edit_table.edit_subtitle]
 en = "Changes rebuild the table; its data comes along"
 tr = "Değişiklikler uygulanırken tablo yeniden oluşturulur ve verileri korunur."
+zh-Hans = "更改会重建该表，但原有数据会一并保留"
 
 [sqlite.dialogs_edit_table.needs_name]
 en = "The table needs a name."
 tr = "Tabloya bir ad verin."
+zh-Hans = "请为表指定名称。"
 
 [sqlite.dialogs_edit_table.needs_fields]
 en = "The table needs at least one field."
 tr = "Tabloya en az bir alan ekleyin."
+zh-Hans = "表至少需要包含一个字段。"
 
 [sqlite.dialogs_edit_table.created_table]
 en = "Created table"
 tr = "Tablo oluşturuldu"
+zh-Hans = "已创建表"
 
 [sqlite.dialogs_edit_table.modified_table]
 en = "Modified table"
 tr = "Tablo düzenlendi"
+zh-Hans = "已修改表"
 
 [sqlite.dialogs_edit_table.without_rowid_hint]
 en = "WITHOUT ROWID: the primary key is the storage key (needs a primary key without autoincrement)"
 tr = "WITHOUT ROWID birincil anahtarı depolama anahtarı olarak kullanır. Birincil anahtar otomatik artmamalıdır."
+zh-Hans = "WITHOUT ROWID：直接将主键作为存储键（需要一个不带自动递增的主键）"
 
 [sqlite.dialogs_edit_index.partial_index_hint]
 en = "Only rows matching the condition are indexed (a partial index)."
 tr = "Yalnızca koşulu sağlayan satırlar dizine eklenir (kısmi dizin)."
+zh-Hans = "仅对满足条件的行建立索引（部分索引）。"
 
 [sqlite.dialogs_import_csv.disable_type_detection]
 en = "Disable data type detection"
 tr = "Veri türü algılamayı kapat"
+zh-Hans = "禁用数据类型检测"
 
 [sqlite.dialogs_import_csv.disable_type_detection_hint]
 en = "Disable the automatic data type detection when creating a new table."
 tr = "Yeni tablo oluştururken veri türleri otomatik algılanmaz."
+zh-Hans = "在创建新表时禁用自动数据类型检测。"
 
 [sqlite.dialogs_import_csv.local_number_conventions]
 en = "Use local number conventions"
 tr = "Yerel sayı biçimini kullan"
+zh-Hans = "使用本地数字格式习惯"
 
 [sqlite.dialogs_import_csv.local_number_conventions_hint]
 en = "Use decimal and thousands separators according to the system locale."
 tr = "Ondalık ve binlik ayırıcıları için sistemin bölge ayarları kullanılır."
+zh-Hans = "根据系统区域设置使用小数点和千位分隔符。"
 
 [sqlite.dialogs_import_csv.fail_on_missing]
 en = "Fail on missing values"
 tr = "Eksik değerde durdur"
+zh-Hans = "遇到缺失值时中止导入"
 
 [sqlite.dialogs_import_csv.fail_on_missing_hint]
 en = "Activate this option to stop the import when trying to import an empty value into a NOT NULL column without a default value."
 tr = "Varsayılan değeri olmayan bir NOT NULL sütununa boş değer aktarılmaya çalışılırsa içe aktarma durur."
+zh-Hans = "启用此选项后，如果尝试将空值导入没有默认值的 NOT NULL 列，将中止导入。"
 
 [sqlite.dialogs_import_csv.ignore_defaults]
 en = "Ignore default values"
 tr = "Varsayılan değerleri yok say"
+zh-Hans = "忽略默认值"
 
 [sqlite.dialogs_import_csv.ignore_defaults_hint]
 en = "When importing an empty value from the CSV file into an existing table with a default value for this column, that default value is inserted. Activate this option to insert an empty value instead."
 tr = "Mevcut tablonun ilgili sütununda varsayılan değer varsa CSV dosyasındaki boş alan için bu değer kullanılır. Bu seçeneği açarsanız değer boş bırakılır."
+zh-Hans = "将 CSV 文件中的空值导入现有表时，若该列设有默认值，默认会插入该默认值。启用此选项则会改为空值写入。"
 
 [sqlite.dialogs_import_csv.sanitize_column_names]
 en = "Replace non-alphanumeric in column name"
 tr = "Sütun adlarını sadeleştir"
+zh-Hans = "替换列名中的非字母数字字符"
 
 [sqlite.dialogs_import_csv.sanitize_column_names_hint]
 en = "Replace non-alphanumeric characters in column name with an underscore."
 tr = "Sütun adlarında harf ve rakam dışındaki karakterlerin yerine alt çizgi konur."
+zh-Hans = "将列名中的非字母数字字符替换为下划线。"
 
 [sqlite.dialogs_import_csv.conflict_hint]
 en = "When importing into an existing table with a primary key, unique constraints or a unique index there is a chance for a conflict. By default the import is aborted and rolled back, but you can also ignore conflicting rows or replace the existing row in the table."
 tr = "Birincil anahtarı, benzersizlik kısıtlaması veya benzersiz dizini olan bir tabloya veri eklerken çakışma yaşanabilir. Varsayılan olarak içe aktarma durdurulur ve değişiklikler geri alınır. Çakışan satırları atlayabilir veya tablodaki satırların üzerine yazabilirsiniz."
+zh-Hans = "将数据导入带有主键、唯一约束或唯一索引的现有表时，可能会发生冲突。默认情况下会中止导入并回滚；你也可以选择忽略冲突行，或替换表中的现有行。"
 
 [sqlite.dialogs.drop_import_csv]
 en = "Import CSV file(s)…"
 tr = "CSV dosyalarını içe aktar…"
+zh-Hans = "导入 CSV 文件…"
 
 [sqlite.dialogs.drop_open_database]
 en = "Open Database or Project"
 tr = "Veritabanını veya projeyi aç"
+zh-Hans = "打开数据库或项目"
 
 [sqlite.dialogs.drop_attach_database]
 en = "Attach Database…"
 tr = "Veritabanı bağla…"
+zh-Hans = "附加数据库…"
 
 [sqlite.dialogs_edit_table.primary_key_on_conflict]
 en = "The primary key's ON CONFLICT"
 tr = "Birincil anahtarın ON CONFLICT ayarı"
+zh-Hans = "主键的 ON CONFLICT"
 
 [sqlite.cell.image_files]
 en = "Image files"
 tr = "Görsel dosyaları"
+zh-Hans = "图像文件"
 
 [sqlite.cell.binary_import_files]
 en = "Binary files (*.bin *.dat)"
 tr = "İkili dosyalar (*.bin *.dat)"
+zh-Hans = "二进制文件 (*.bin *.dat)"
 
 [sqlite.cell.binary_export_files]
 en = "Binary files (*.bin)"
 tr = "İkili dosyalar (*.bin)"
+zh-Hans = "二进制文件 (*.bin)"
 
 [sqlite.cell.hex_dump_files]
 en = "Hex dump files (*.dat *.bin)"
 tr = "Onaltılık döküm dosyaları (*.dat *.bin)"
+zh-Hans = "十六进制转储文件 (*.dat *.bin)"
 
 [sqlite.cell.json_files]
 en = "JSON files (*.json *.js)"
 tr = "JSON dosyaları (*.json *.js)"
+zh-Hans = "JSON 文件 (*.json *.js)"
 
 [sqlite.cell.xml_files]
 en = "XML files (*.xml)"
 tr = "XML dosyaları (*.xml)"
+zh-Hans = "XML 文件 (*.xml)"
 
 [sqlite.cell.svg_files]
 en = "SVG files (*.svg)"
 tr = "SVG dosyaları (*.svg)"
+zh-Hans = "SVG 文件 (*.svg)"

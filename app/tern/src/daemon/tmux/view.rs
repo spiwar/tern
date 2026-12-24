@@ -6,27 +6,35 @@ use std::collections::BTreeMap;
 
 use crate::daemon::wire::{TmuxOverlay, TmuxView, TmuxWindow};
 
+/// What sets the fields of a query's answer apart. tmux writes control
+/// characters, a tab too, as `_` to a client whose locale is not UTF-8; no
+/// field but a name or a path has a comma, and those come last.
+pub(in crate::daemon) const SEP: char = ',';
+
+/// What `list-clients -F` says of each client for [`super::ask`]: its
+/// process, session and the directory of the pane it shows.
+pub(super) const CLIENT_DIRS: &str = "#{client_pid},#{session_id},#{pane_current_path}";
+
 /// Every client of the server: pid, session, size (the control client's
 /// own height is empty).
 pub(in crate::daemon) const CLIENTS: &str =
-	"list-clients -F '#{client_pid}\t#{session_id}\t#{client_width}\t#{client_height}'";
+	"list-clients -F '#{client_pid},#{session_id},#{client_width},#{client_height}'";
 
 /// Session `$session`'s name and status line options.
 pub(in crate::daemon) fn session_query(session: u32) -> String {
 	format!(
 		"display -p -t '${session}' \
-		 '#{{session_id}}\t#{{session_name}}\t#{{status}}\t#{{status-position}}'"
+		 '#{{session_id}},#{{status}},#{{status-position}},#{{session_name}}'"
 	)
 }
 
 /// What [`Session::set_windows`] reads of each window.
-const WINDOW_FIELDS: &str = "'#{window_id}\t#{window_index}\t#{window_name}\t#{window_active}\t#\
-                             {window_flags}\t#{window_width}\t#{window_height}\t#\
-                             {window_zoomed_flag}'";
+const WINDOW_FIELDS: &str = "'#{window_id},#{window_index},#{window_active},#{window_flags},#\
+                             {window_width},#{window_height},#{window_zoomed_flag},#{window_name}'";
 
 /// What [`Session::set_panes`] reads of each pane.
-const PANE_FIELDS: &str = "'#{window_id}\t#{pane_id}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t#\
-                           {pane_height}\t#{pane_active}\t#{pane_in_mode}'";
+const PANE_FIELDS: &str = "'#{window_id},#{pane_id},#{pane_left},#{pane_top},#{pane_width},#\
+                           {pane_height},#{pane_active},#{pane_in_mode}'";
 
 /// Session `$session`'s windows.
 pub(in crate::daemon) fn windows_query(session: u32) -> String {
@@ -46,6 +54,11 @@ pub(in crate::daemon) fn own_windows_query() -> String {
 /// Every pane of the session a control client shows.
 pub(in crate::daemon) fn own_panes_query() -> String {
 	format!("list-panes -s -F {PANE_FIELDS}")
+}
+
+/// Where the cursor of pane `%pane` is.
+pub(in crate::daemon) fn cursor_query(pane: u32) -> String {
+	format!("display -p -t %{pane} '#{{cursor_x}},#{{cursor_y}}'")
 }
 
 /// The number of a tmux id with `sigil` (`$0`, `@1`, `%3`).
@@ -127,13 +140,13 @@ pub(in crate::daemon) struct Session {
 
 impl Session {
 	/// Takes the session query's answer
-	/// (`$id<TAB>name<TAB>status<TAB>position`).
+	/// (`$id,status,position,name`).
 	pub(in crate::daemon) fn set_session(&mut self, lines: &[String]) {
 		let Some(line) = lines.first() else {
 			return;
 		};
-		let fields: Vec<&str> = line.split('\t').collect();
-		let [_, name, status, position] = fields[..] else {
+		let fields: Vec<&str> = line.splitn(4, SEP).collect();
+		let [_, status, position, name] = fields[..] else {
 			return;
 		};
 		name.clone_into(&mut self.name);
@@ -153,8 +166,8 @@ impl Session {
 		let mut windows: Vec<Window> = lines
 			.iter()
 			.filter_map(|line| {
-				let fields: Vec<&str> = line.split('\t').collect();
-				let [id, index, name, active, flags, width, height, zoomed] = fields[..] else {
+				let fields: Vec<&str> = line.splitn(8, SEP).collect();
+				let [id, index, active, flags, width, height, zoomed, name] = fields[..] else {
 					return None;
 				};
 				Some(Window {
@@ -178,7 +191,7 @@ impl Session {
 		self.panes = lines
 			.iter()
 			.filter_map(|line| {
-				let fields: Vec<&str> = line.split('\t').collect();
+				let fields: Vec<&str> = line.split(SEP).collect();
 				let [window, pane, left, top, width, height, active, mode] = fields[..] else {
 					return None;
 				};
@@ -202,7 +215,7 @@ impl Session {
 		self.clients = lines
 			.iter()
 			.filter_map(|line| {
-				let fields: Vec<&str> = line.split('\t').collect();
+				let fields: Vec<&str> = line.split(SEP).collect();
 				let [pid, session, cols, rows] = fields[..] else {
 					return None;
 				};
@@ -299,16 +312,14 @@ mod tests {
 	/// the current window @2 (index 1): pane %3 left, %4 right (active).
 	fn session(status: &str, position: &str, zoomed: bool) -> Session {
 		let mut s = Session::default();
-		s.set_session(&lines(&format!("$0\twork\t{status}\t{position}")));
+		s.set_session(&lines(&format!("$0,{status},{position},work")));
 		let z = u8::from(zoomed);
 		s.set_windows(&lines(&format!(
-			"@2\t1\tlogs\t1\t*{}\t80\t23\t{z}\n@1\t0\tsh\t0\t-\t80\t23\t0",
+			"@2,1,1,*{},80,23,{z},logs, all\n@1,0,0,-,80,23,0,sh",
 			if zoomed { "Z" } else { "" }
 		)));
-		s.set_panes(&lines(
-			"@1\t%1\t0\t0\t80\t23\t1\t0\n@2\t%3\t0\t0\t40\t23\t0\t0\n@2\t%4\t41\t0\t39\t23\t1\t0",
-		));
-		s.set_clients(&lines("17\t$0\t80\t24\n99\t$0\t80\t\n18\t$1\t100\t30"));
+		s.set_panes(&lines("@1,%1,0,0,80,23,1,0\n@2,%3,0,0,40,23,0,0\n@2,%4,41,0,39,23,1,0"));
+		s.set_clients(&lines("17,$0,80,24\n99,$0,80,\n18,$1,100,30"));
 		s
 	}
 
@@ -321,12 +332,30 @@ mod tests {
 		let s = session("2", "top", false);
 		assert_eq!((s.name.as_str(), s.status_rows, s.status_top), ("work", 2, true));
 		assert_eq!(s.windows.iter().map(|w| w.id).collect::<Vec<_>>(), vec![1, 2], "index order");
+		assert_eq!(s.windows[1].name, "logs, all", "a name keeps its commas");
 		assert_eq!(s.clients.len(), 2, "the control client has no height");
 		assert_eq!(s.clients[1], Client { pid: 18, session: 1, cols: 100, rows: 30 });
 		assert_eq!(s.pane(4).map(|p| (p.left, p.active)), Some((41, true)));
 		let mut t = Session::default();
-		t.set_session(&lines("$0\tx\toff\tbottom"));
+		t.set_session(&lines("$0,off,bottom,x"));
 		assert_eq!((t.status_rows, t.status_top), (0, false));
+	}
+
+	#[test]
+	fn no_query_asks_for_what_a_client_without_utf8_gets_rewritten() {
+		let queries = [
+			CLIENTS.to_owned(),
+			CLIENT_DIRS.to_owned(),
+			session_query(1),
+			windows_query(1),
+			panes_query(1),
+			own_windows_query(),
+			own_panes_query(),
+			cursor_query(1),
+		];
+		for query in queries {
+			assert!(!query.contains(char::is_control), "{query:?}");
+		}
 	}
 
 	#[test]

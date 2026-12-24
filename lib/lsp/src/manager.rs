@@ -103,6 +103,9 @@ struct Inner {
 	idle_wake:     Option<Sender<()>>,
 	next_instance: u64,
 	diagnostics:   HashMap<PathBuf, Vec<Diagnostic>>,
+	/// Last startup error per server group, so reopening files does not repeat
+	/// the warning.
+	start_errors:  HashMap<String, String>,
 }
 
 impl Inner {
@@ -259,6 +262,7 @@ impl LspManager {
 				idle_wake: None,
 				next_instance: 1,
 				diagnostics: HashMap::default(),
+				start_errors: HashMap::default(),
 			}),
 			out_tx,
 			out_rx,
@@ -791,6 +795,7 @@ impl LspManager {
 			inner.servers.get_mut(key).expect("current instance").name = name;
 			match launch {
 				Ok(client) => {
+					inner.start_errors.remove(&key.group);
 					for (path, doc) in &inner.docs {
 						if doc.server.as_ref() == Some(key) {
 							let _ = client.did_open(path, doc.language, doc.version, &doc.text);
@@ -800,7 +805,12 @@ impl LspManager {
 					slot.state = State::Running(client);
 				},
 				Err(msg) => {
-					tracing::warn!(server = %key.group, error = %msg, "LSP server failed to start");
+					if inner.start_errors.get(&key.group) == Some(&msg) {
+						tracing::debug!(server = %key.group, error = %msg, "LSP server failed to start again");
+					} else {
+						tracing::warn!(server = %key.group, error = %msg, "LSP server failed to start");
+						inner.start_errors.insert(key.group.clone(), msg.clone());
+					}
 					inner.servers.get_mut(key).expect("current instance").state = State::Failed(msg);
 					mgr.publish_group(&inner, key);
 					return;

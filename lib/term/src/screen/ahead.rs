@@ -20,9 +20,10 @@
 //! The shell's prompt takes the predicted one's place where it starts (`OSC
 //! 133;A`); once its input starts (`OSC 133;B`) the terminal sends what was
 //! held, and the text shows where the input starts until the shell's echo
-//! moves the cursor. Output that rules the prediction out first (text on or
-//! below the cursor's row, the cursor away from a row's start, the alternate
-//! screen) ends it, and the terminal sends what was held at once.
+//! moves the cursor. Output that rules the prediction out first (a command
+//! starts, text on or below the cursor's row, the cursor away from a row's
+//! start, the alternate screen) ends it, and the terminal sends what was held
+//! at once.
 //!
 //! None of it is the program's: the grid's cells and cursor stay as the
 //! program left them. The bar sits in its row's bar slot as the live bar
@@ -85,12 +86,13 @@ impl Screen {
 		true
 	}
 
-	/// Whether the predicted prompt still fits where the shell would draw
-	/// it: on the main screen, the cursor at a row's start, nothing shown
-	/// from there on.
+	/// Whether the shell can still draw its first prompt at the cursor.
 	fn ahead_fits(&self) -> bool {
 		let blank = |cell: &Cell| matches!(cell.ch(), '\0' | ' ');
-		!self.alt_screen()
+		// A restored command can start before the prompt and draw nothing
+		// in the grid, as an inline chat does.
+		!self.shell.command_running
+			&& !self.alt_screen()
 			&& self.cursor.col == 0
 			&& self
 				.grid
@@ -580,6 +582,23 @@ mod tests {
 		assert_eq!(bars(&term), [], "no prompt was coming there");
 		assert_eq!(drawn(&term, 1, 0), "Update now? [Y/n]");
 		assert_eq!(term.screen().cursor(), Some((1, 18)));
+	}
+
+	#[test]
+	fn a_command_started_before_the_first_prompt_gets_its_input() {
+		let (mut term, inbox, got) = expecting();
+		term.write(b"/");
+		assert!(got.lock().is_empty());
+
+		// The shell runs its restored command without drawing a prompt, and
+		// the command (an inline chat, for example) draws no terminal text.
+		inbox.push(b"\x1b]133;C\x07");
+		term.pump();
+		assert_eq!(*got.lock(), [Got::Keys(b"/".to_vec())]);
+		assert!(bars(&term).is_empty());
+
+		term.write(b"\r");
+		assert_eq!(*got.lock(), [Got::Keys(b"/\r".to_vec())]);
 	}
 
 	#[test]

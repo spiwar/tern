@@ -172,6 +172,28 @@ fn wheel_keeps_travel_when_edits_arrive_before_the_next_frame() {
 }
 
 #[test]
+fn wrapped_paste_leaves_a_pending_deletion_below_the_last_line() {
+	let (mut app, _) = app_as("paste.md", "# Title\nLast line", Layout::Block, 320.0, 200.0);
+	frame(&mut app, 0.0);
+	app.code.with(&mut app.ui, |ui, view, doc| {
+		view.focus(ui);
+		view.set_wrap(ui, doc, WrapMode::Whitespace);
+		let base = Rope::from("# Title\nDeleted line\nLast line");
+		let hunks = crate::git::hunks(&base, &doc.text);
+		view.set_git_diff(ui, doc, base, hunks);
+		view.set_selections(ui, doc, Selections::single(Selection::new(0, doc.text.len())));
+	});
+	// Until the diff refreshes, the deletion above line two sits past EOF.
+	app.ui.handle_input(InputEvent::Paste("Pasted".into()));
+	frame(&mut app, 16.0);
+	let view = app.code.view(&app.ui).expect("mounted");
+	let painted = view.rows.frame.borrow();
+	assert_eq!(painted.rows[0].text, "Pasted");
+	assert_eq!(painted.rows[1].phantom_kind, crate::paint::PHANTOM_GIT);
+	assert_eq!(painted.rows[1].text, "Deleted line");
+}
+
+#[test]
 fn wheel_can_reach_deleted_lines_below_the_last_text_row() {
 	let (mut app, _) = app("first", Layout::Block, 320.0, 200.0);
 	app.code.with(&mut app.ui, |ui, view, doc| {

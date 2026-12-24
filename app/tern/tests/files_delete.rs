@@ -186,11 +186,33 @@ fn shift_delete_confirmed_deletes_the_file() {
 fn new_folder_keeps_the_new_sessions_key_in_files() {
 	let mut folder = Folder::open("files-new-folder-key");
 	let sessions = folder.session.app().session.spaces.len();
+	let editing = |folder: &mut Folder, selector: &str| {
+		!folder
+			.session
+			.app()
+			.ui
+			.query_all(selector)
+			.unwrap()
+			.is_empty()
+	};
 	let pc = cfg!(any(windows, target_os = "linux"));
-	// `cmd` is Ctrl there.
-	folder.press(if pc { "cmd+shift+F9" } else { "cmd+shift+n" });
-	let started = folder.session.app().session.spaces.len() - sessions;
-	assert_eq!(started, usize::from(pc));
+	if pc {
+		// On PCs `cmd` is Ctrl and AltGr+N can arrive as Ctrl+Alt+N.
+		folder.press("cmd+alt+n");
+		assert!(!editing(&mut folder, ".ft-rename.phantom"));
+	}
+	folder.press("cmd+n");
+	assert!(editing(&mut folder, ".ft-rename.phantom"));
+	assert!(!editing(&mut folder, ".ft-rename.phantom.dir"));
+	folder.press("Escape");
+	folder.press("cmd+shift+n");
+	assert!(editing(&mut folder, ".ft-rename.phantom.dir"));
+	assert_eq!(folder.session.app().session.spaces.len(), sessions);
+	if pc {
+		folder.press("Escape");
+		folder.press("cmd+shift+F9");
+		assert_eq!(folder.session.app().session.spaces.len(), sessions + 1);
+	}
 }
 
 #[test]

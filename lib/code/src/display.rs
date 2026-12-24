@@ -818,6 +818,13 @@ impl DisplayMap {
 		Slot::Text(line, sub)
 	}
 
+	/// The text line to measure at or after this row. Unlike `line_of`,
+	/// keep EOF distinct: trailing phantom rows have no following text.
+	pub(crate) fn line_to_wrap(&self, row: u64) -> Option<usize> {
+		let (Slot::Text(line, _) | Slot::Phantom(line, _)) = self.slot(row);
+		(line < self.lines.end).then_some(line)
+	}
+
 	/// The document line and its row index of visual row `row` (clamped);
 	/// a phantom row reads as its line's first text row.
 	pub fn line_of(&self, row: u64) -> (usize, u32) {

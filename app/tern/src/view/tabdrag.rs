@@ -1228,6 +1228,51 @@ mod tests {
 		assert_eq!(moved, Some(second));
 	}
 
+	#[cfg(native)]
+	#[test]
+	fn only_the_held_side_tab_grows_to_its_title() {
+		let (mut app, [first, second], [_, other, _]) = grouped();
+		let long = "A title much longer than the side list is wide, which it cuts short";
+		for tab in [first, second] {
+			app.session.name_tab(tab, Some(long));
+		}
+		app.render();
+		app.ui.update(4000.0);
+		let width = |app: &mut Tern, tab| {
+			let row = vtabs::row(app, tab).expect("listed");
+			app.ui.rect(row).raw().w
+		};
+		let list = width(&mut app, second);
+		let (_, at) = drag_onto(&mut app, second, other);
+		app.ui.update(5000.0);
+		assert_eq!(width(&mut app, first), list, "the others keep the list's width");
+		let held = width(&mut app, second);
+		assert!(held > list, "the held card shows its title: {held} of {list}");
+		assert!(cancel(&mut app));
+		let_go(&mut app, (at.x, at.y));
+
+		// A title that fits leaves its card as wide as the list, whatever its
+		// agent says it is doing.
+		app.session.name_tab(second, Some("beta"));
+		app.session.settings.tab_activity = true;
+		let pane = app
+			.session
+			.tab_by_id(second)
+			.expect("the tab")
+			.focused_leaf();
+		// "Running the checkout tests on every platform the release supports"
+		let working = b"\x1b]7501;state=working:app=omp:msg=UnVubmluZyB0aGUgY2hlY2tvdXQgdGVzdHMgb24gZXZlcnkgcGxhdGZvcm0gdGhlIHJlbGVhc2Ugc3VwcG9ydHM=\x07";
+		vtabs::tests::print_to(&mut app, pane, working);
+		app.render();
+		app.ui.update(6000.0);
+		app.ui.run_callbacks();
+		app.drain_deferred();
+		let (_, at) = drag_onto(&mut app, second, other);
+		app.ui.update(7000.0);
+		assert_eq!(width(&mut app, second), list);
+		let_go(&mut app, (at.x, at.y));
+	}
+
 	#[test]
 	fn a_side_tab_stays_when_canceled_or_dropped_on_another_host() {
 		let (mut app, tabs, [_, other, remote]) = grouped();

@@ -78,6 +78,9 @@ pub enum Reply {
 		/// The scrollback numbering `top` counts in, for the next
 		/// [`Request::HistoryPage`] (0 from a daemon before [`PULL_LEVEL`]).
 		generation: u64,
+		/// The [`Request::HistoryPage`]'s `request` this answers (0 from a
+		/// daemon before level 97 and for scrollback nothing asked for).
+		request:    u64,
 	},
 	/// Program output of pane `pane`: raw as the program wrote it for a
 	/// window below level 23, without TSP `b` messages (their blobs come as

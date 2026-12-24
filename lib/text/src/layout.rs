@@ -12,7 +12,11 @@
 //! each knowing its direction; every other paragraph keeps the plain
 //! left-to-right path.
 
-use std::{borrow::Cow, ops::Range};
+use std::{
+	borrow::Cow,
+	ops::{Deref, Range},
+	sync::Arc,
+};
 
 use smallvec::SmallVec;
 use stencil_math::{Rect, Vec2};
@@ -30,6 +34,8 @@ use crate::{
 const EPSILON: f32 = 1.0 / 128.0;
 /// Most lines `text-wrap: balance` rebalances (Blink's `kMaxLinesForBalance`).
 const MAX_BALANCED_LINES: usize = 6;
+/// Glyphs the buffer paragraphs are placed in may keep room for.
+const MAX_KEPT_GLYPHS: usize = 1 << 14;
 /// The ellipsis character appended by `text-overflow: ellipsis`.
 const ELLIPSIS: &str = "\u{2026}";
 
@@ -543,7 +549,7 @@ pub struct GlyphRun {
 	/// Font size in CSS px.
 	pub size:           f32,
 	/// Glyphs with positions.
-	pub glyphs:         Vec<PlacedGlyph>,
+	pub glyphs:         Glyphs,
 	/// Inline coordinate of the run's first edge, after alignment.
 	pub x:              f32,
 	/// Inline extent of the run.
@@ -552,50 +558,117 @@ pub struct GlyphRun {
 	pub text_range:     Range<usize>,
 }
 
-impl GlyphRun {
-	/// Places a cluster's glyphs in visual order and completes each preceding
-	/// pen's advance.
-	fn push_cluster_glyphs(
-		&mut self,
-		glyphs: &[Glyph],
-		at: f32,
-		scale: f32,
-		cluster: u32,
-		pen: &mut f32,
-	) {
-		for glyph in glyphs {
-			let next = at + glyph.pen * scale;
-			if let Some(previous) = self.glyphs.last_mut() {
-				previous.advance = next - *pen;
-			}
-			*pen = next;
-			self.glyphs.push(PlacedGlyph {
-				glyph: glyph.id,
-				x: at + glyph.x * scale,
-				y: glyph.y * scale,
-				cluster,
-				advance: 0.0,
-			});
-		}
+/// A run's glyphs: a slice of the one buffer its paragraph's runs share.
+#[derive(Clone, Default)]
+pub struct Glyphs {
+	/// `None` while the paragraph is being built, and for no glyphs.
+	buffer: Option<Arc<[PlacedGlyph]>>,
+	start:  u32,
+	len:    u32,
+}
+
+impl Glyphs {
+	/// `range` of a buffer still being filled ([`Self::seal`]).
+	const fn pending(range: Range<usize>) -> Self {
+		Self { buffer: None, start: range.start as u32, len: (range.end - range.start) as u32 }
 	}
 
-	/// Completes the final glyph's advance to the run's end, then discards
-	/// invisible glyphs.
-	fn finish_glyphs(&mut self, pen: f32) {
-		if let Some(last) = self.glyphs.last_mut() {
+	const fn range(&self) -> Range<usize> {
+		self.start as usize..(self.start + self.len) as usize
+	}
+
+	fn seal(&mut self, buffer: &Arc<[PlacedGlyph]>) {
+		if self.buffer.is_none() && self.len > 0 {
+			self.buffer = Some(Arc::clone(buffer));
+		}
+	}
+}
+
+impl From<Vec<PlacedGlyph>> for Glyphs {
+	fn from(glyphs: Vec<PlacedGlyph>) -> Self {
+		let len = glyphs.len() as u32;
+		Self { buffer: (len > 0).then(|| glyphs.into()), start: 0, len }
+	}
+}
+
+impl Deref for Glyphs {
+	type Target = [PlacedGlyph];
+
+	fn deref(&self) -> &[PlacedGlyph] {
+		match &self.buffer {
+			Some(buffer) => &buffer[self.range()],
+			None => &[],
+		}
+	}
+}
+
+impl<'a> IntoIterator for &'a Glyphs {
+	type IntoIter = std::slice::Iter<'a, PlacedGlyph>;
+	type Item = &'a PlacedGlyph;
+
+	fn into_iter(self) -> Self::IntoIter {
+		self.iter()
+	}
+}
+
+impl std::fmt::Debug for Glyphs {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_list().entries(&**self).finish()
+	}
+}
+
+impl PartialEq for Glyphs {
+	fn eq(&self, other: &Self) -> bool {
+		**self == **other
+	}
+}
+
+/// Places a cluster's glyphs in visual order after a run's glyphs
+/// `flat[start..]` and completes each preceding pen's advance.
+fn push_cluster_glyphs(
+	flat: &mut Vec<PlacedGlyph>,
+	start: usize,
+	glyphs: &[Glyph],
+	at: f32,
+	scale: f32,
+	cluster: u32,
+	pen: &mut f32,
+) {
+	for glyph in glyphs {
+		let next = at + glyph.pen * scale;
+		if let Some(previous) = flat[start..].last_mut() {
+			previous.advance = next - *pen;
+		}
+		*pen = next;
+		flat.push(PlacedGlyph {
+			glyph: glyph.id,
+			x: at + glyph.x * scale,
+			y: glyph.y * scale,
+			cluster,
+			advance: 0.0,
+		});
+	}
+}
+
+impl GlyphRun {
+	/// Completes the final advance of the run's glyphs `flat[start..]` to the
+	/// run's end, then discards invisible glyphs.
+	fn finish_glyphs(&mut self, flat: &mut Vec<PlacedGlyph>, start: usize, pen: f32) {
+		if let Some(last) = flat[start..].last_mut() {
 			last.advance = self.x + self.width - pen;
 		}
-		self.drop_invisible();
+		if self.invisible() {
+			flat.truncate(start);
+		}
+		self.glyphs = Glyphs::pending(start..flat.len());
 	}
 
-	/// Drops the glyphs of a run whose font size is 0 (`font-size: 0`): it
+	/// Whether the run's font size is 0 (`font-size: 0`): it
 	/// keeps its text range and caret stops but paints nothing. Rasterizers
 	/// read size 0 as the font's own size (CoreText's 12pt), so a 0px run
 	/// must reach none of them.
-	fn drop_invisible(&mut self) {
-		if self.size.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-			self.glyphs.clear();
-		}
+	fn invisible(&self) -> bool {
+		self.size.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
 	}
 }
 
@@ -2857,10 +2930,12 @@ impl Prepared {
 	}
 
 	/// Truncates a line of clusters `range` (positions `xs`) to fit `limit`
-	/// with an ellipsis; returns the new drawn end and the ellipsis.
+	/// with an ellipsis, its glyphs added to `flat`; returns the new drawn end
+	/// and the ellipsis.
 	fn truncate(
 		&self,
 		fonts: &mut FontSystem,
+		flat: &mut Vec<PlacedGlyph>,
 		items: &[InlineItem],
 		range: &Range<usize>,
 		drawn_end: usize,
@@ -2874,7 +2949,7 @@ impl Prepared {
 		}
 		let x = xs[cut - range.start];
 		let cluster = self.clusters.get(cut).map_or_default(|c| c.orig.0);
-		Some((cut, mark.place(x, cluster)))
+		Some((cut, mark.place(flat, x, cluster)))
 	}
 
 	/// The ellipsis a line of clusters `range` ends or is cut with: U+2026
@@ -2924,11 +2999,13 @@ impl Prepared {
 	/// `drawn_end`, positions `xs`) so it fits `limit` with an ellipsis in the
 	/// gap ([`EllipsisAt::Middle`] and [`EllipsisAt::Path`]). Returns the end
 	/// of the kept head, the start of the kept tail and the ellipsis placed
-	/// after the head; the tail moves left to follow it. `None` when not even
-	/// the ellipsis fits, or the line has no text to take its style from.
+	/// after the head, its glyphs added to `flat`; the tail moves left to
+	/// follow it. `None` when not even the ellipsis fits, nothing is cut, or
+	/// the line has no text to take its style from.
 	fn cut_middle(
 		&self,
 		fonts: &mut FontSystem,
+		flat: &mut Vec<PlacedGlyph>,
 		items: &[InlineItem],
 		range: &Range<usize>,
 		drawn_end: usize,
@@ -2964,9 +3041,12 @@ impl Prepared {
 				}
 				(head, tail)
 			});
+		if head >= tail {
+			return None;
+		}
 		let x = xs[head - lo];
 		let cluster = self.clusters.get(head).map_or_default(|c| c.orig.0);
-		Some((head, tail, mark.place(x, cluster)))
+		Some((head, tail, mark.place(flat, x, cluster)))
 	}
 
 	/// [`EllipsisAt::Path`]'s cut of clusters `lo..hi` into `room` (widths
@@ -3075,6 +3155,9 @@ impl Prepared {
 			writing_mode: self.writing_mode,
 			..Paragraph::default()
 		};
+		// Every run's glyphs, one after another.
+		let mut flat = std::mem::take(&mut fonts.placed);
+		flat.clear();
 		let mut y = 0.0f32;
 		// Each line box's band `(left, width)` when laid out around floats.
 		let mut line_bands = Vec::with_capacity(bands.map_or(0, <[Band]>::len));
@@ -3084,6 +3167,13 @@ impl Prepared {
 		let first = copied.map_or(0, |(previous, count)| {
 			let kept = &previous.lines[..count];
 			paragraph.lines.extend_from_slice(kept);
+			// Copied, not shared: a kept line must not hold the buffer of a
+			// paragraph that is otherwise gone.
+			for run in paragraph.lines.iter_mut().flat_map(|line| &mut line.runs) {
+				let start = flat.len();
+				flat.extend_from_slice(&run.glyphs);
+				run.glyphs = Glyphs::pending(start..flat.len());
+			}
 			for line in kept {
 				paragraph.width = paragraph.width.max(line.width);
 			}
@@ -3133,23 +3223,28 @@ impl Prepared {
 				&& self.level.is_none()
 				&& let Some((head, tail, found)) = self.cut_middle(
 					fonts,
+					&mut flat,
 					items,
 					range,
 					drawn_end,
 					xs,
 					limit.unwrap_or(f32::INFINITY),
 					para.ellipsis_at,
-				)
-				&& head < tail
-			{
+				) {
 				let shift = found.run.x + found.run.width - xs[tail - range.start];
 				width = xs[drawn_end - range.start] + shift;
 				gap = Some((head, tail, shift));
 				Some(found)
 			} else if (overflows || clamp_end)
-				&& let Some((cut, found)) =
-					self.truncate(fonts, items, range, drawn_end, xs, limit.unwrap_or(f32::INFINITY))
-			{
+				&& let Some((cut, found)) = self.truncate(
+					fonts,
+					&mut flat,
+					items,
+					range,
+					drawn_end,
+					xs,
+					limit.unwrap_or(f32::INFINITY),
+				) {
 				drawn_end = cut;
 				width = found.run.x + found.run.width;
 				Some(found)
@@ -3222,6 +3317,7 @@ impl Prepared {
 					newline.then_some(content_end),
 					&mut line,
 					&mut paragraph,
+					&mut flat,
 				);
 				paragraph
 					.line_stops
@@ -3265,75 +3361,73 @@ impl Prepared {
 					(baseline - info.ascent * scale, baseline + info.descent * scale)
 				};
 				paragraph.start_band(top, bottom);
-				let mut add_stop = |cluster: &Cluster, x0: f32, x1: f32| {
+				if cluster.run == u32::MAX {
 					paragraph.stops.push(Stop {
 						span: info.span,
 						start: cluster.orig.0,
 						end: cluster.orig.1,
 						x0,
-						x1,
+						x1: xs[index - range.start + 1] + shift,
 						newline: false,
 						rtl: false,
 					});
-				};
-				if cluster.run == u32::MAX {
-					add_stop(cluster, x0, xs[index - range.start + 1] + shift);
 					index += 1;
 					continue;
 				}
 				let shaped = &self.runs[cluster.run as usize];
 				let end = stop.min(shaped.end);
-				let count = if shaped.at_pen {
-					end - index
-				} else {
-					// LTR ranges are consecutive, except that graphemes
-					// covered by a ligature may have no glyph range.
-					let mut ink = self.clusters[index..end]
-						.iter()
-						.map(|c| c.glyphs)
-						.filter(|&(from, to)| from != to);
-					ink.next().map_or(0, |(from, to)| {
-						(ink.next_back().map_or(to, |(_, last)| last) - from) as usize
-					})
-				};
 				let last = &self.clusters[end - 1];
 				let mut run = GlyphRun {
 					span:           info.span,
 					font:           shaped.font,
 					upright:        shaped.upright,
 					baseline_shift: shaped.baseline_shift * scale,
-					glyphs:         Vec::with_capacity(count),
+					glyphs:         Glyphs::default(),
 					size:           info.size * scale,
 					x:              x0,
 					text_range:     cluster.orig.0 as usize..last.orig.1 as usize,
 					width:          xs[end - range.start] + shift - x0,
 				};
+				let start = flat.len();
 				let mut pen = x0;
-				let advances = &xs[index - range.start..=end - range.start];
-				let positions = self.clusters[index..end]
-					.iter()
-					.zip(advances.array_windows());
+				let clusters = &self.clusters[index..end];
+				let lefts = &xs[index - range.start..end - range.start];
+				let rights = &xs[index - range.start + 1..=end - range.start];
+				// Slices of known length extend a list without a capacity check
+				// per character, unlike pushes.
+				let positions = clusters.iter().zip(lefts.iter().zip(rights));
+				paragraph
+					.stops
+					.extend(positions.clone().map(|(current, (left, right))| Stop {
+						span:    info.span,
+						start:   current.orig.0,
+						end:     current.orig.1,
+						x0:      left + shift,
+						x1:      right + shift,
+						newline: false,
+						rtl:     false,
+					}));
 				if shaped.at_pen {
 					// Each following caret is the next pen. As with positioned
 					// glyphs, finish the last advance at the run's exact end.
-					for (current, &[left, right]) in positions {
-						let (at, next) = (left + shift, right + shift);
-						add_stop(current, at, next);
-						pen = at;
-						run.glyphs.push(PlacedGlyph {
+					pen = lefts[lefts.len() - 1] + shift;
+					flat.extend(positions.map(|(current, (left, right))| {
+						let at = left + shift;
+						PlacedGlyph {
 							glyph:   current.glyphs.0 as u16,
 							x:       at,
 							y:       f32::from_bits(current.glyphs.1) * scale,
 							cluster: current.orig.0,
-							advance: next - at,
-						});
-					}
+							advance: right + shift - at,
+						}
+					}));
 				} else {
-					for (current, &[left, right]) in positions {
+					for (current, left) in clusters.iter().zip(lefts) {
 						let at = left + shift;
-						add_stop(current, at, right + shift);
 						let (first, last) = (current.glyphs.0 as usize, current.glyphs.1 as usize);
-						run.push_cluster_glyphs(
+						push_cluster_glyphs(
+							&mut flat,
+							start,
 							&self.glyphs[first..last],
 							at,
 							scale,
@@ -3343,7 +3437,7 @@ impl Prepared {
 					}
 				}
 				index = end;
-				run.finish_glyphs(pen);
+				run.finish_glyphs(&mut flat, start, pen);
 				line.runs.push(run);
 			}
 			if newline {
@@ -3416,7 +3510,7 @@ impl Prepared {
 			}
 			for run in &mut line.runs {
 				run.x += offset;
-				for glyph in &mut run.glyphs {
+				for glyph in &mut flat[run.glyphs.range()] {
 					glyph.x += offset;
 				}
 			}
@@ -3427,6 +3521,15 @@ impl Prepared {
 				stop.x0 += offset;
 				stop.x1 += offset;
 			}
+		}
+		if !flat.is_empty() {
+			let glyphs = Arc::from(flat.as_slice());
+			for run in paragraph.lines.iter_mut().flat_map(|line| &mut line.runs) {
+				run.glyphs.seal(&glyphs);
+			}
+		}
+		if flat.capacity() <= MAX_KEPT_GLYPHS {
+			fonts.placed = flat;
 		}
 		let caret_x = line_bands
 			.first()
@@ -3503,6 +3606,7 @@ impl Prepared {
 		newline: Option<usize>,
 		line: &mut Line,
 		paragraph: &mut Paragraph,
+		flat: &mut Vec<PlacedGlyph>,
 	) {
 		let rtl = para % 2 == 1;
 		let clusters = &self.clusters[clusters];
@@ -3552,7 +3656,6 @@ impl Prepared {
 			let first = visual;
 			let index = order[first] as usize;
 			let cluster = &clusters[index];
-			let mut glyph_count = 0;
 			let start = paragraph.stops.len();
 			let x = pen;
 			let info = &self.items[cluster.item as usize];
@@ -3587,7 +3690,6 @@ impl Prepared {
 					paragraph.start_band(top, bottom);
 					info.span
 				} else {
-					glyph_count += (current.glyphs.1 - current.glyphs.0) as usize;
 					info.span
 				};
 				paragraph.stops.push(Stop {
@@ -3609,7 +3711,7 @@ impl Prepared {
 				font: shaped.font,
 				upright: shaped.upright,
 				baseline_shift: shaped.baseline_shift * scale,
-				glyphs: Vec::with_capacity(glyph_count),
+				glyphs: Glyphs::default(),
 				size: info.size * scale,
 				x,
 				width: pen - x,
@@ -3617,11 +3719,14 @@ impl Prepared {
 			};
 			// Every cluster in this shaped run emitted one stop in visual
 			// order. Its left edge already is the glyph's origin.
+			let from_glyph = flat.len();
 			let mut pen = run.x;
 			for (&index, stop) in order[first..visual].iter().zip(&paragraph.stops[start..]) {
 				let current = &clusters[index as usize];
 				let (from, to) = (current.glyphs.0 as usize, current.glyphs.1 as usize);
-				run.push_cluster_glyphs(
+				push_cluster_glyphs(
+					flat,
+					from_glyph,
 					&self.glyphs[from..to],
 					stop.x0,
 					scale,
@@ -3631,7 +3736,7 @@ impl Prepared {
 				run.text_range.start = run.text_range.start.min(current.orig.0 as usize);
 				run.text_range.end = run.text_range.end.max(current.orig.1 as usize);
 			}
-			run.finish_glyphs(pen);
+			run.finish_glyphs(flat, from_glyph, pen);
 			line.runs.push(run);
 		}
 		if !rtl {
@@ -3641,7 +3746,7 @@ impl Prepared {
 			let x = if rtl { first - run.width } else { pen };
 			let shift = x - run.x;
 			run.x = x;
-			for glyph in &mut run.glyphs {
+			for glyph in &mut flat[run.glyphs.range()] {
 				glyph.x += shift;
 			}
 			line.runs.push(run);
@@ -3704,13 +3809,24 @@ struct Mark {
 }
 
 impl Mark {
-	/// The ellipsis run placed at `x`, standing at source offset `cluster`.
-	fn place(self, x: f32, cluster: u32) -> Ellipsis {
-		let mut pen = x;
-		let glyphs = self
-			.glyphs
-			.iter()
-			.map(|g| {
+	/// The ellipsis run placed at `x`, standing at source offset `cluster`,
+	/// its glyphs added to `flat`.
+	fn place(self, flat: &mut Vec<PlacedGlyph>, x: f32, cluster: u32) -> Ellipsis {
+		let mut run = GlyphRun {
+			span: self.span,
+			font: self.font,
+			size: self.size,
+			glyphs: Glyphs::default(),
+			x,
+			width: self.width,
+			upright: self.upright,
+			baseline_shift: self.baseline_shift,
+			text_range: cluster as usize..cluster as usize,
+		};
+		if !run.invisible() {
+			let start = flat.len();
+			let mut pen = x;
+			flat.extend(self.glyphs.iter().map(|g| {
 				let placed = PlacedGlyph {
 					glyph: g.glyph,
 					x: pen + g.x_offset,
@@ -3720,20 +3836,9 @@ impl Mark {
 				};
 				pen += g.advance;
 				placed
-			})
-			.collect();
-		let mut run = GlyphRun {
-			span: self.span,
-			font: self.font,
-			size: self.size,
-			glyphs,
-			x,
-			width: self.width,
-			upright: self.upright,
-			baseline_shift: self.baseline_shift,
-			text_range: cluster as usize..cluster as usize,
-		};
-		run.drop_invisible();
+			}));
+			run.glyphs = Glyphs::pending(start..flat.len());
+		}
 		Ellipsis { run, item: self.item }
 	}
 }
@@ -3832,6 +3937,16 @@ impl Paragraph {
 			stop.start = map32(stop.start);
 			stop.end = map32(stop.end);
 		}
+		// A layout's runs share one buffer: taken from all of them, it changes
+		// in place. Runs given glyphs of their own keep those.
+		let mut runs = self.lines.iter().flat_map(|line| &line.runs);
+		let mut shared = runs.find_map(|run| run.glyphs.buffer.clone());
+		if let Some(shared) = &shared {
+			for run in self.lines.iter_mut().flat_map(|line| &mut line.runs) {
+				run.glyphs.buffer.take_if(|own| Arc::ptr_eq(own, shared));
+			}
+		}
+		let flat: &mut [PlacedGlyph] = shared.as_mut().map_or(&mut [], Arc::make_mut);
 		for run in self
 			.lines
 			.iter_mut()
@@ -3839,8 +3954,18 @@ impl Paragraph {
 			.filter(|run| run.span == span)
 		{
 			run.text_range = map(run.text_range.start)..map(run.text_range.end);
-			for glyph in &mut run.glyphs {
+			let range = run.glyphs.range();
+			let glyphs = match &mut run.glyphs.buffer {
+				Some(own) => &mut Arc::make_mut(own)[range],
+				None => &mut flat[range],
+			};
+			for glyph in glyphs {
 				glyph.cluster = map32(glyph.cluster);
+			}
+		}
+		if let Some(shared) = &shared {
+			for run in self.lines.iter_mut().flat_map(|line| &mut line.runs) {
+				run.glyphs.seal(shared);
 			}
 		}
 	}
@@ -3882,6 +4007,50 @@ impl Paragraph {
 			.map(|(stop, band)| {
 				(stop.span, Rect::new(stop.x0, band.top, stop.x1 - stop.x0, band.bottom - band.top))
 			})
+	}
+
+	/// The union of each run of consecutive [`Self::logical_stop_boxes`] of
+	/// one span on line `line`, without making every box: only the edges
+	/// along the line differ among the stops of a run in one band.
+	pub fn logical_span_boxes(&self, line: usize) -> impl Iterator<Item = (u32, Rect)> + '_ {
+		let range = self.line_stops.get(line).cloned().unwrap_or(0..0);
+		let first = self
+			.stop_bands
+			.partition_point(|b| b.start <= range.start)
+			.saturating_sub(1);
+		let mut bands = &self.stop_bands[first..];
+		let (start, end) = (range.start as usize, range.end as usize);
+		let mut at = start;
+		std::iter::from_fn(move || {
+			let mut united: Option<(u32, Rect)> = None;
+			while at < end {
+				let Stop { span, x0: mut left, x1: mut right, newline, .. } = self.stops[at];
+				if newline {
+					at += 1;
+					continue;
+				}
+				if united.is_some_and(|(other, _)| other != span) {
+					break;
+				}
+				while bands.get(1).is_some_and(|b| b.start as usize <= at) {
+					bands = &bands[1..];
+				}
+				let until = bands.get(1).map_or(end, |b| end.min(b.start as usize));
+				at += 1;
+				for stop in &self.stops[at..until] {
+					if stop.span != span || stop.newline {
+						break;
+					}
+					left = left.min(stop.x0);
+					right = right.max(stop.x1);
+					at += 1;
+				}
+				let band = &bands[0];
+				let rect = Rect::new(left, band.top, right - left, band.bottom - band.top);
+				united = Some((span, united.map_or(rect, |(_, r)| r.union(&rect))));
+			}
+			united
+		})
 	}
 
 	/// Line `line`'s caret stops in visual order as `(span, source byte

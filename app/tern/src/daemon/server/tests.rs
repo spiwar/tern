@@ -834,16 +834,40 @@ esac
 	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
 	daemon.agents.omp_launcher = omp;
 	let window = welcomed(&mut daemon, 1);
-	let mut ask = |ticket, fresh| {
+	let older = join(&mut daemon, 2);
+	daemon.note(Note::Request(2, Request::Hello {
+		version:  wire::OMP_FAILURE_LEVEL - 1,
+		identity: None,
+		kind:     ClientKind::Window,
+		window:   String::new(),
+		fresh:    false,
+		every:    false,
+	}));
+	let mut ask_from = |from, ticket, fresh| {
 		let json = serde_json::to_string(&OmpRequest::Usage { ticket, fresh }).unwrap();
-		daemon.note(Note::Request(1, Request::Omp { id: 5, json }));
-		omp_answers(&window, 1, Duration::from_secs(10))
+		daemon.note(Note::Request(from, Request::Omp { id: 5, json }));
+		let frames = if from == 1 { &window } else { &older };
+		omp_answers(frames, 1, Duration::from_secs(10))
 	};
+	let mut ask = |ticket, fresh| ask_from(1, ticket, fresh);
 	assert_eq!(ask(1, false), [(5, 1, Ok(serde_json::json!({ "fresh": false })))]);
 	assert_eq!(ask(2, true), [(5, 2, Ok(serde_json::json!({ "fresh": true })))]);
 	write("#!/bin/sh\necho 'no login' >&2\nexit 1\n");
 	assert_eq!(ask(3, false), [(5, 3, Err(OmpFailure::Exited(String::from("no login"))))]);
+	// Tern's own reasons go typed, and in words to a window that can't read
+	// them.
+	let status = String::from("exit status: 1");
+	for (ticket, script, failure) in [
+		(5, "#!/bin/sh\nexit 1\n", OmpFailure::Failed { status }),
+		(6, "#!/bin/sh\necho nonsense\n", OmpFailure::Unread),
+	] {
+		write(script);
+		let words = OmpFailure::Exited(failure.to_string());
+		assert_eq!(ask_from(1, ticket, false), [(5, ticket, Err(failure))]);
+		assert_eq!(ask_from(2, ticket, false), [(5, ticket, Err(words))]);
+	}
 	std::fs::remove_dir_all(dir()).unwrap();
+	assert_eq!(ask_from(1, 4, false), [(5, 4, Err(OmpFailure::Missing))]);
 }
 
 /// The hosted Carly replies waiting on `rx`.
@@ -5110,6 +5134,42 @@ fn a_daemon_acknowledges_hidden_and_detached_pane_frames_so_programs_never_stall
 	assert_eq!(acks_in(&take_events()), [3], "detached frame acked immediately");
 }
 
+#[test]
+fn a_window_ack_for_a_surface_its_program_closed_meanwhile_never_reaches_the_shell() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let (tx, typed) = flume::unbounded();
+	let p = daemon.panes.get_mut(&7).expect("the pane");
+	let inbox = p.inbox.clone().expect("its inbox");
+	let config = stencil_term::Config { surfaces: true, ..stencil_term::Config::default() };
+	let screen = stencil_term::Screen::with_config(80, 24, config);
+	p.term = Terminal::remote(screen, Typed(tx), &inbox);
+	let _window = welcomed(&mut daemon, 1);
+	daemon.note(Note::Request(1, Request::Shown { panes: vec![7] }));
+	let take = || -> Vec<u8> { typed.try_iter().flatten().collect() };
+	let input = |daemon: &mut Daemon, bytes: &'static [u8]| {
+		daemon.note(Note::Request(1, Request::Input { pane: 7, bytes: Bytes::from_static(bytes) }));
+	};
+	let ack = |s: u64| format!("\x1b_tsp;e;{{\"ev\":\"ack\",\"sf\":\"s:1\",\"s\":{s}}}\x1b\\");
+	written(&mut daemon, 7, b"\x1b_tsp;o;{\"id\":\"s:1\",\"mode\":\"flow\"}\x1b\\");
+	written(&mut daemon, 7, b"\x1b_tsp;f;{\"sf\":\"s:1\",\"s\":1,\"ops\":[]}\x1b\\");
+	written(&mut daemon, 7, b"\x1b_tsp;f;{\"sf\":\"s:1\",\"s\":2,\"ops\":[]}\x1b\\");
+	take();
+	// The window drew frame 1 while the surface was open: omp reads it.
+	input(&mut daemon, b"\x1b_tsp;e;{\"ev\":\"ack\",\"sf\":\"s:1\",\"s\":1}\x1b\\");
+	assert_eq!(String::from_utf8_lossy(&take()), ack(1));
+	// omp closes its surface and exits; the window, a network trip behind,
+	// draws frame 2 and acks it. The shell would read that as typed text.
+	written(&mut daemon, 7, b"\x1b_tsp;x;{\"id\":\"s:1\",\"keep\":true}\x1b\\");
+	take();
+	input(&mut daemon, b"\x1b_tsp;e;{\"ev\":\"ack\",\"sf\":\"s:1\",\"s\":2}\x1b\\");
+	assert_eq!(take(), b"", "the ack for the closed surface is dropped");
+	// What the user types around such an event still reaches the shell.
+	input(&mut daemon, b"ls\x1b_tsp;e;{\"ev\":\"resize\",\"cols\":80}\x1b\\\r");
+	assert_eq!(take(), b"ls\r");
+}
+
 /// Window `id` of the first key saying hello at protocol level
 /// `version`; its welcome waits on the receiver.
 fn hello_at(daemon: &mut Daemon, id: u64, version: u32) -> Frames {
@@ -5726,13 +5786,25 @@ fn history_pages_tile_the_scrollback_from_where_the_sync_left_it() {
 	let (mut before, mut next, mut pages) = (end, 1000, 0);
 	loop {
 		let max = 1 << 10;
-		daemon.note(Note::Request(1, Request::HistoryPage { pane: 7, before, max, generation }));
+		let request = pages + 1;
+		let page = Request::HistoryPage { pane: 7, before, max, generation, request };
+		daemon.note(Note::Request(1, page));
 		let replies = heard(&window);
-		let [Reply::History { pane: 7, cols: 20, bytes, top, more, generation: numbering }] =
-			&replies[..]
+		let [
+			Reply::History {
+				pane: 7,
+				cols: 20,
+				bytes,
+				top,
+				more,
+				generation: numbering,
+				request: answered,
+			},
+		] = &replies[..]
 		else {
 			panic!("one page: {replies:?}");
 		};
+		assert_eq!(*answered, request, "a page names the request it answers");
 		generation = *numbering;
 		mirror.restore_history(bytes).expect("restores");
 		pages += 1;
@@ -5761,8 +5833,13 @@ fn history_pages_tile_the_scrollback_from_where_the_sync_left_it() {
 		.collect();
 	assert_eq!(numbers, (0..end).collect::<Vec<_>>());
 	// No such pane: an empty last page.
-	let missing =
-		Request::HistoryPage { pane: 8, before: 5, max: 1 << 10, generation: 2 };
+	let missing = Request::HistoryPage {
+		pane:       8,
+		before:     5,
+		max:        1 << 10,
+		generation: 2,
+		request:    90,
+	};
 	daemon.note(Note::Request(1, missing));
 	assert_eq!(heard(&window), [Reply::History {
 		pane:       8,
@@ -5771,6 +5848,7 @@ fn history_pages_tile_the_scrollback_from_where_the_sync_left_it() {
 		top:        5,
 		more:       false,
 		generation: 2,
+		request:    90,
 	}]);
 }
 
@@ -5793,7 +5871,7 @@ fn paged(
 	pane: u64,
 	(before, generation): (u64, u64),
 ) -> Vec<Reply> {
-	let page = Request::HistoryPage { pane, before, max: 1 << 10, generation };
+	let page = Request::HistoryPage { pane, before, max: 1 << 10, generation, request: 1 };
 	daemon.note(Note::Request(id, page));
 	applied(daemon, rx, id)
 }
@@ -6520,8 +6598,23 @@ fn chat_program() {
 	output
 		.write_all(&std::fs::read("chat.tsp").unwrap())
 		.unwrap();
+	// Asked to stop, an omp gives its surface back at once, then saves.
+	let lingers = Path::new("linger").exists();
+	if lingers {
+		stencil_os::signal::catch(&[libc::SIGTERM]).unwrap();
+	}
 	write!(output, "\x1b]1337;SetUserVar=omp_session_file={encoded}\x07").unwrap();
 	output.flush().unwrap();
+	if lingers {
+		stencil_os::signal::wait(None);
+		write!(output, "\x1b_tsp;x;{{\"id\":\"s1\",\"keep\":true}}\x1b\\").unwrap();
+		output.flush().unwrap();
+		while !Path::new("save").exists() {
+			stencil_os::signal::wait(Some(Duration::from_millis(10)));
+		}
+		std::fs::write("saved", "").unwrap();
+		return;
+	}
 	let mut line = String::new();
 	while std::io::stdin().read_line(&mut line).unwrap() > 0 {
 		std::fs::write("received", &line).unwrap();
@@ -6992,6 +7085,32 @@ mod hibernation {
 		});
 	}
 
+	/// A chat that closed its surface but still saves is neither given back
+	/// nor killed when its time runs out: its pane sleeps once it left.
+	#[test]
+	fn a_chat_still_saving_after_it_closed_its_surface_is_waited_for() {
+		for manual in [false, true] {
+			let dir = tempfile::tempdir().unwrap();
+			std::fs::write(dir.path().join("linger"), "").unwrap();
+			let (wakeup, mut daemon, _window, _) = sleepy_daemon(dir.path(), "exit 0");
+			let (recipe, job) = daemon.sleep_candidate(7, manual).unwrap();
+			daemon.put_to_sleep(7, manual, recipe, job).unwrap();
+			run_until(&mut daemon, &wakeup, &[], |daemon, _| {
+				daemon.panes[&7].term.screen().surfaces().live().is_none()
+			});
+			let Sleep::Hibernating(h) = &mut daemon.panes.get_mut(&7).unwrap().sleep else {
+				unreachable!()
+			};
+			h.deadline = Instant::now();
+			daemon.poll_sleepers();
+			assert!(daemon.sleep_changing(), "still going to sleep (manual: {manual})");
+			std::fs::write(dir.path().join("save"), "").unwrap();
+			settle_sleep(&mut daemon, &wakeup);
+			assert!(daemon.panes[&7].frozen().is_some(), "asleep (manual: {manual})");
+			assert!(dir.path().join("saved").exists(), "it finished (manual: {manual})");
+		}
+	}
+
 	/// Off, its default, hibernation leaves every pane awake: windows hear
 	/// none can sleep and a request is refused saying why; on, it can again.
 	#[test]
@@ -7117,6 +7236,55 @@ mod hibernation {
 			"tern",
 			session.to_str().unwrap()
 		]);
+	}
+
+	/// A chat nothing was sent in has no session file yet, and its command
+	/// names none: typing wakes it. One whose command names a file that is
+	/// gone sleeps on.
+	#[test]
+	fn a_chat_without_a_saved_session_wakes_when_typed_into() {
+		// Root resumes no records.
+		if stencil_os::user::is_elevated() {
+			return;
+		}
+		for saved in [false, true] {
+			let dir = tempfile::tempdir().unwrap();
+			let (wakeup, mut daemon, _window, session) = sleepy_daemon(dir.path(), "exit 0");
+			let p = daemon.panes.get_mut(&7).unwrap();
+			let Some(Handle::Omp(named)) = p.handles.handle.clone() else {
+				panic!("the chat named its session");
+			};
+			let root = p.term.child_pid().unwrap();
+			let owner = process::validate_resume_owner(root, Some(root)).unwrap();
+			let mut argv: Vec<String> = CHAT_PROGRAM.split_whitespace().map(str::to_owned).collect();
+			argv[0] = dir.path().join("omp").to_string_lossy().into_owned();
+			if saved {
+				argv.extend(["--restore".to_owned(), named]);
+			}
+			p.resume.push(ResumeRecord {
+				pid: root,
+				argv,
+				cwd: None,
+				process_cwd: owner.cwd,
+				first_process: owner.first_process,
+				ancestors: owner.ancestors,
+				user: stencil_os::user::current_id().unwrap(),
+				started: owner.started,
+				exited_at_ms: None,
+			});
+			std::fs::remove_file(&session).unwrap();
+			daemon.begin_hibernate(7).unwrap();
+			settle_sleep(&mut daemon, &wakeup);
+			daemon.request(1, Request::Input { pane: 7, bytes: Bytes::from_static(b"hi\r") });
+			settle_sleep(&mut daemon, &wakeup);
+			assert_eq!(daemon.panes[&7].sleep.is_awake(), !saved, "saved: {saved}");
+			if !saved {
+				let delivered = dir.path().join("delivered");
+				run_until(&mut daemon, &wakeup, &[], |_, _| {
+					std::fs::read(&delivered).is_ok_and(|text| text == b"hi\n")
+				});
+			}
+		}
 	}
 
 	#[test]
@@ -7303,7 +7471,7 @@ mod hibernation {
 						pid != shell && pid != chat && process::name(pid).as_deref() == Some("cat")
 					})
 		});
-		daemon.poll_sleepers();
+		settle_sleep(&mut daemon, &wakeup);
 		assert!(daemon.panes[&7].sleep.is_awake());
 		assert_refused_before_fence(&cli);
 		let mut replies = applied(&mut daemon, &window, 1);
@@ -7418,6 +7586,71 @@ mod hibernation {
 		assert!(state::at_prompt(kept.screen()));
 		assert!(process::same_alive(shell_pid, None));
 		assert!(!process::same_alive(group, None));
+	}
+
+	/// A job that takes the terminal as the chat leaves is a prompt hook
+	/// (atuin's) when the prompt follows, and the pane sleeps; one that stays
+	/// is the line's next job, and the pane goes live with it.
+	#[test]
+	fn a_prompt_hook_after_the_chat_does_not_cancel_its_sleep() {
+		for returns in [true, false] {
+			let dir = tempfile::tempdir().unwrap();
+			let (wakeup, notes) = channel().unwrap();
+			let store = Store::new(Some(dir.path().join("daemon.state")));
+			let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+			let _window = hello_at(&mut daemon, 1, wire::VERSION);
+			let mut spawn = shell(dir.path(), &[]);
+			spawn.program = "/bin/bash".into();
+			daemon.request(1, Request::Spawn(spawn));
+			run_until(&mut daemon, &wakeup, &[], |daemon, _| {
+				state::at_prompt(daemon.panes[&7].term.screen())
+			});
+			let shell_pid = daemon.panes[&7].term.child_pid().unwrap();
+			install_chat(dir.path());
+			std::fs::write(
+				dir.path().join("hook.sh"),
+				"touch hooked\nuntil [ -e prompt ]; do /bin/sleep 0.02; done\n",
+			)
+			.unwrap();
+			daemon.request(1, Request::Input {
+				pane:  7,
+				bytes: Bytes::from(format!(
+					"PROMPT_COMMAND=\"/bin/sh hook.sh;$PROMPT_COMMAND\"; {CHAT_PROGRAM}\r"
+				)),
+			});
+			run_until(&mut daemon, &wakeup, &[], |daemon, _| {
+				daemon.panes[&7].handles.handle.is_some()
+			});
+			let chat = daemon.panes[&7].term.foreground_pgid().unwrap() as u32;
+			daemon.begin_hibernate(7).unwrap();
+			let hooked = dir.path().join("hooked");
+			run_until(&mut daemon, &wakeup, &[], |daemon, _| {
+				hooked.exists()
+					&& daemon.panes[&7]
+						.term
+						.foreground_pgid()
+						.is_some_and(|group| ![shell_pid, chat].contains(&(group as u32)))
+			});
+			daemon.poll_sleepers();
+			let Sleep::Hibernating(h) = &mut daemon.panes.get_mut(&7).unwrap().sleep else {
+				panic!("the hook canceled the sleep");
+			};
+			if returns {
+				std::fs::write(dir.path().join("prompt"), "").unwrap();
+				settle_sleep(&mut daemon, &wakeup);
+				let kept = daemon.panes[&7]
+					.frozen()
+					.expect("asleep")
+					.kept_shell
+					.as_ref();
+				assert_eq!(kept.and_then(Terminal::child_pid), Some(shell_pid));
+			} else {
+				h.deadline = Instant::now();
+				daemon.poll_sleepers();
+				assert!(daemon.panes[&7].sleep.is_awake());
+				std::fs::write(dir.path().join("prompt"), "").unwrap();
+			}
+		}
 	}
 
 	#[test]
@@ -7815,12 +8048,13 @@ mod hibernation {
 			before:     history_lines,
 			max:        64 * 1024,
 			generation: snapshot,
+			request:    4,
 		});
 		let page = heard(&window);
 		assert!(
 			page.iter().any(|r| matches!(
 				r,
-				Reply::History { pane: 7, bytes, generation, .. }
+				Reply::History { pane: 7, bytes, generation, request: 4, .. }
 				if !bytes.is_empty() && *generation == snapshot
 			)),
 			"expected non-empty cold scrollback page: {page:?}"
@@ -7831,6 +8065,7 @@ mod hibernation {
 			before:     history_lines,
 			max:        64 * 1024,
 			generation: snapshot.wrapping_add(1),
+			request:    5,
 		});
 		let resync = applied(&mut daemon, &window, 1);
 		assert!(

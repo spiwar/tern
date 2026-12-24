@@ -268,8 +268,8 @@ impl From<&Request> for pb::Request {
 				Kind::Blobs(request::Blobs { pane: *pane, ids: ids.clone() })
 			},
 			&Request::Sync { pane, epoch, have } => Kind::Sync(request::Sync { pane, epoch, have }),
-			&Request::HistoryPage { pane, before, max, generation } => {
-				Kind::HistoryPage(request::HistoryPage { pane, before, max, generation })
+			&Request::HistoryPage { pane, before, max, generation, request } => {
+				Kind::HistoryPage(request::HistoryPage { pane, before, max, generation, request })
 			},
 			Request::Shown { panes } => Kind::Shown(request::Shown { panes: panes.clone() }),
 			&Request::Checkout { pane, shown } => Kind::Checkout(request::Checkout { pane, shown }),
@@ -563,6 +563,7 @@ impl TryFrom<pb::Request> for Request {
 				before:     m.before,
 				max:        m.max,
 				generation: m.generation,
+				request:    m.request,
 			},
 			Kind::Shown(m) => Self::Shown { panes: m.panes },
 			Kind::Checkout(m) => Self::Checkout { pane: m.pane, shown: m.shown },
@@ -704,7 +705,7 @@ impl From<&Reply> for pb::Reply {
 					restart_id: *restart_id,
 				})
 			},
-			Reply::History { pane, cols, bytes, top, more, generation } => {
+			Reply::History { pane, cols, bytes, top, more, generation, request } => {
 				Kind::History(reply::History {
 					pane:       *pane,
 					cols:       u32::from(*cols),
@@ -712,6 +713,7 @@ impl From<&Reply> for pb::Reply {
 					top:        *top,
 					more:       *more,
 					generation: *generation,
+					request:    *request,
 				})
 			},
 			Reply::Output { pane, bytes, seq, credit } => Kind::Output(reply::Output {
@@ -1051,6 +1053,7 @@ impl TryFrom<pb::Reply> for Reply {
 				top:        m.top,
 				more:       m.more,
 				generation: m.generation,
+				request:    m.request,
 			},
 			Kind::Output(m) if m.checkpoint_part => {
 				Self::CheckpointPart { pane: m.pane, bytes: m.bytes }

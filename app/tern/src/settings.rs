@@ -2152,6 +2152,11 @@ pub struct HibernateSettings {
 }
 
 impl HibernateSettings {
+	/// Whether the host can verify the foreground job before and after sleep.
+	pub(crate) fn supported_on(os: &str) -> bool {
+		matches!(os, "macos" | "linux")
+	}
+
 	/// Keeps values in range: nonzero idle waits last at least a minute and at
 	/// most [`MAX_HIBERNATE_IDLE_MINUTES`].
 	pub fn clamp(&mut self) {

@@ -432,7 +432,7 @@
 	}
 	.sf-block-opt.on {
 		color: var(--t1);
-		background: var(--bg-4);
+		background: var(--sel-bg);
 		box-shadow: 0 0 0 1px var(--l2);
 	}
 	.sf-block-copy {

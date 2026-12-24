@@ -143,6 +143,7 @@ export const TERMINAL_FEATURES = [
    'flow',
    'font',
    'pace',
+   'annotate',
    'window',
    'picker-tap',
    'inline',

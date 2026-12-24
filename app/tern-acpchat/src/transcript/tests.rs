@@ -50,6 +50,14 @@ fn live_prompt_shows_previews_and_counts_only_missing_ones() {
 	assert!(at(&nodes, "main.e0.images").is_some());
 }
 
+/// A 1×1 PNG.
+fn pixel() -> Vec<u8> {
+	stencil_encoding::base64::decode_forgiving(
+		b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+	)
+	.expect("base64")
+}
+
 /// Applies `update` of thread `thread` at `now`; whether a call claims
 /// the thread.
 fn thread(t: &mut Transcript, thread: &str, update: Value, now: u64) -> bool {
@@ -1176,6 +1184,23 @@ fn a_steer_before_any_output_or_without_a_turn_is_only_a_user_card() {
 	assert!(t.get(4).is_none());
 }
 
+#[test]
+fn rewinding_an_early_steer_keeps_the_prompt_before_it() {
+	let mut t = Transcript::new();
+	let done = || End::Response(json!({"stopReason": "end_turn"}));
+	t.submit("first", 0, 1_000);
+	let answer = json!({"sessionUpdate": "agent_message_chunk", "messageId": "m1",
+		"content": {"type": "text", "text": "One"}});
+	apply(&mut t, answer, 1_100);
+	t.end_turn(done(), 1_200);
+	t.submit("second", 0, 2_000);
+	t.steer("third", 0, 2_050);
+	apply(&mut t, said("Two."), 2_100);
+	t.end_turn(done(), 2_200);
+	assert_eq!((t.user_text(2), t.user_text(3)), (Some("second"), Some("third")));
+	assert!(matches!(t.rewind_point(2, true), Some(Rewind::At(_))));
+	assert_eq!(t.rewind_point(3, true), Some(Rewind::WithContext(3)));
+}
 #[test]
 fn a_steer_keeps_its_images() {
 	let mut t = Transcript::new();

@@ -75,14 +75,7 @@ impl Handler for Screen {
 		if final_byte == b'm' {
 			// Missing SGR is SGR 0. A single scalar cannot consume a
 			// following color component or a colon sub-parameter.
-			if n == 0 {
-				self.cursor.style = crate::cell::Style::DEFAULT;
-				return true;
-			}
-			super::sgr::apply_sgr_groups(
-				&mut self.cursor.style,
-				std::iter::once(std::slice::from_ref(&n)),
-			);
+			super::sgr::apply_sgr_scalar(&mut self.cursor.style, n);
 			return true;
 		}
 		self.csi_cursor_edit(final_byte, n)

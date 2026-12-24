@@ -23,6 +23,7 @@ mod chores;
 mod pipewire;
 mod pod;
 mod portal;
+mod restore;
 
 use std::{
 	collections::HashMap,
@@ -39,6 +40,7 @@ use parking_lot::Mutex;
 use stencil_thread::{Builder, Qos};
 use zbus::{OwnedObjectPath, Variant};
 
+pub use self::restore::hold_restores;
 use crate::{
 	Button, Display, Failure, FailureKind,
 	keys::Code,

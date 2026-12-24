@@ -26,7 +26,7 @@ use crate::{
 	Rect,
 	atlas::Lookup,
 	bins,
-	canvas::{Access, Canvas, FragViews, Published, View},
+	canvas::{Access, Canvas, FragViews, LayerLookup, Published, View, measured},
 	custom::{FilterKind, MAX_FILTER_PARAMS, MAX_SPATIAL_PARAMS, PaintFill, PaintKind, PaintRecord},
 	damage::{Feed, composite_params, filters_hash, hash_of, mix},
 	gpu,
@@ -35,7 +35,7 @@ use crate::{
 	raster::{axis_aligned, raster_stretch, transform_scale},
 	renderer::{
 		BackdropAtlas, BackdropEntry, CacheEntry, DeferredRasterCache, DeferredRasterEntry, Draw,
-		EffectState, HARD_EDGE, Op, Pipe, SLOT, Shared, Slot, Tex,
+		EffectState, Op, Pipe, SLOT, Shared, Slot, Tex,
 	},
 	scene::{
 		BlendMode, Cmd, Dash, Filter, Fragment, FragmentId, Layer, LineStyle, Mask, Paint, Radii,

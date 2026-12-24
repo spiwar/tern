@@ -2553,8 +2553,10 @@ fn keydown(app: &mut Tern, key: Key, m: Modifiers) {
 }
 
 /// Fits the column to the window: the stylesheet stands it at the right
-/// edge from under the bar to the foot; the dock layout stands it on the
-/// dock instead, rising out of the bell.
+/// edge from under the bar to the foot; the dock layout ends it at the
+/// dock's top instead. Where it reaches over the dock it stands on it
+/// (`.docked`), rising out of the bell; in a window too wide for that it
+/// slides in from the edge.
 fn place(app: &mut Tern) {
 	let root = app.inbox.root;
 	use stencil_ui::top_layer::{Anchor, AnchorGeometry, AnchorPlacement, AnchorSizing};
@@ -2566,6 +2568,7 @@ fn place(app: &mut Tern) {
 	let control = current(app).unwrap_or(edge);
 	app.ui
 		.observe_layer_anchor(root, |doc, node, p: AnchorGeometry| {
+			doc.toggle_class(node, "docked", p.joined);
 			doc.style(node)
 				.var(
 					"--dock-anchor",
@@ -2833,6 +2836,71 @@ mod tests {
 			);
 			assert_eq!(bell(&app), app.ui.children(bar).first().copied(), "{layout:?} {tabs:?}");
 		}
+	}
+
+	fn docked(width: f32) -> Tern {
+		let mut app = app(Layout::Dock, TabOrientation::Vertical);
+		app.ui.set_viewport(width, 900.0, 1.0);
+		app.render();
+		stencil_window::update(&mut app, 1000.0);
+		open(&mut app, Select::First);
+		stencil_window::update(&mut app, 1000.0);
+		app
+	}
+
+	/// On the dock the column only rises out of the bell and sinks back into
+	/// it. In a window so wide that it clears the dock's end it slides from
+	/// and to the window's edge.
+	#[test]
+	fn dock_moves_the_column_from_the_bell_or_from_the_edge_never_both() {
+		for (width, over_dock) in [(1100.0, true), (1440.0, false)] {
+			let mut app = docked(width);
+			let root = app.inbox.root;
+			stencil_window::update(&mut app, 1080.0);
+			let opening = app.ui.rect_now(root).raw();
+			stencil_window::update(&mut app, 2400.0);
+			let rest = app.ui.rect_now(root).raw();
+			let dock = app.ui.rect_now(super::super::tabbar::strip(&app)).raw();
+			assert_eq!(rest.x < dock.right(), over_dock, "{width}: {rest:?} over {dock:?}");
+
+			close(&mut app);
+			stencil_window::update(&mut app, 2400.0);
+			// Late enough that the sections have faded and only the column moves.
+			for ms in [2460.0, 2520.0, 2580.0] {
+				stencil_window::update(&mut app, ms);
+			}
+			assert!(app.ui.contains(root), "{width}: the column left before its motion ended");
+			let closing = app.ui.rect_now(root).raw();
+			for (at, r) in [("opening", opening), ("closing", closing)] {
+				if over_dock {
+					assert!(
+						r.right() <= rest.right() + 0.5 && r.h < rest.h - 1.0,
+						"{width} {at}: moves over the bell, {r:?} of {rest:?}"
+					);
+				} else {
+					assert!(
+						r.x > rest.x + 1.0 && (r.h - rest.h).abs() < 0.5,
+						"{width} {at}: slides at full height, {r:?} of {rest:?}"
+					);
+				}
+			}
+			stencil_window::update(&mut app, 3400.0);
+			assert!(!app.ui.contains(root), "{width}: the closed column stays");
+		}
+	}
+
+	/// Widening the window past the dock's reach leaves an open column at the
+	/// edge; it does not slide in again.
+	#[test]
+	fn an_open_column_does_not_slide_again_when_the_window_outgrows_the_dock() {
+		let mut app = docked(1100.0);
+		stencil_window::update(&mut app, 2400.0);
+		app.ui.set_viewport(1440.0, 900.0, 1.0);
+		stencil_window::update(&mut app, 2400.0);
+		stencil_window::update(&mut app, 2480.0);
+		let moved = app.ui.rect_now(app.inbox.root).raw();
+		stencil_window::update(&mut app, 3800.0);
+		assert_eq!(moved, app.ui.rect_now(app.inbox.root).raw());
 	}
 
 	#[test]

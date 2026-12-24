@@ -2416,6 +2416,15 @@
 		> .sf-text[data-role='omp.sheet.head'] + .sf-col {
 			padding-top: 10px;
 		}
+		/* the subagent that asks, quiet over the question */
+		> .sf-text[data-role='omp.ask.from'] {
+			padding: 14px var(--aq-x) 0;
+			font: 13px/1.4 var(--sans);
+			color: var(--t3);
+			+ .sf-col {
+				padding-top: 4px;
+			}
+		}
 		> .sf-col > .sf-md[data-role='omp.ask.question'] {
 			font: 550 14px/1.4 var(--sans);
 			letter-spacing: -0.012em;
@@ -2428,14 +2437,29 @@
 			box-shadow: inset 0 1px 0 var(--l1);
 		}
 	}
-	/* an approval's command or diff scrolls in its own box, so the question stays in sight over it */
-	.sf-col[data-role='omp.dock.dialog']
-		> .sf-col[data-role='omp.overlay.permission']
-		> .sf-col
-		> :is(.sf-code > .sf-code-body, .sf-diff) {
-		max-height: min(calc(12 * var(--sf-lh) + 8px), 40vh);
-		overflow-y: auto;
-		overscroll-behavior-y: contain;
+	.sf-col[data-role='omp.dock.dialog'] > .sf-col[data-role='omp.overlay.permission'] {
+		/* The command or diff scrolls in its own box, so the question stays in sight over it. */
+		> .sf-col > :is(.sf-code > .sf-code-body, .sf-diff) {
+			max-height: min(calc(12 * var(--sf-lh) + 8px), 40vh);
+			overflow-y: auto;
+			overscroll-behavior-y: contain;
+		}
+		/* Agent-supplied labels can include whole commands. Wrap before the default (last)
+		   runs off the sheet; shorten only a label wider than a line. */
+		> .sf-row[data-role='omp.actions']:last-child {
+			flex-wrap: wrap;
+			justify-content: flex-end;
+			> .sf-spacer {
+				display: none;
+			}
+			> .sf-row[data-role='omp.btn'] {
+				max-width: 100%;
+				> .sf-text {
+					overflow: hidden;
+					text-overflow: ellipsis;
+				}
+			}
+		}
 	}
 	/* the form: a field per question, the optional Other its question's last row */
 	.sf-col[data-role='omp.dock.dialog'] > .sf-col[data-role='omp.overlay.ask'] {
@@ -4297,6 +4321,19 @@
 			overflow-x: auto;
 			overflow-y: hidden;
 			overscroll-behavior: contain;
+			/* as on the question strip, the ends fade over the strip inset and the selected tab is
+			   brought clear of them (scroll-padding) */
+			--job-fade: 16px;
+			scrollbar-width: none;
+			padding-inline: var(--job-fade);
+			scroll-padding: 0 var(--job-fade);
+			mask-image: linear-gradient(
+				90deg,
+				transparent,
+				#000 var(--job-fade),
+				#000 calc(100% - var(--job-fade)),
+				transparent
+			);
 			box-shadow: none;
 			gap: 4px;
 			:is(.sf-tab, .kit-tab-item) {
@@ -4360,7 +4397,10 @@
 		   icon and lines its first tab's label up under the title */
 		&.ph .sf-row[data-role='omp.jobs.bar'] {
 			--job-tab-h: 44px;
-			padding-inline-start: 12px;
+			padding-inline-start: 0;
+			.sf-tabs[data-role='omp.jobs.tabs'] {
+				--job-fade: 12px;
+			}
 			.sf-icon[data-role='omp.jobs.prefix'] {
 				display: none;
 			}

@@ -4377,15 +4377,19 @@ zh-Hant = "貼上最近一次在任意應用中選中的文字。"
 
 [prefs.pages.right_click]
 en = "Right-click"
+zh-Hans = "右键点击"
 
 [prefs.pages.right_click_hint]
 en = "What a plain right-click in a terminal does. Shift+right-click always opens the menu."
+zh-Hans = "设置终端中直接右键点击的行为。按住 Shift 再右键点击始终会打开菜单。"
 
 [prefs.pages.paste]
 en = "Paste"
+zh-Hans = "粘贴"
 
 [prefs.pages.context_menu]
 en = "Context menu"
+zh-Hans = "上下文菜单"
 
 [prefs.pages.desktop]
 en = "Desktop"
@@ -61101,294 +61105,367 @@ zh-Hant = "合併請求、議題和 Actions 執行會在 GitHub 區塊中開啟�
 [prefs.disasm.general]
 en = "General"
 tr = "Genel"
+zh-Hans = "常规"
 
 [prefs.disasm.storage]
 en = "Storage"
 tr = "Depolama"
+zh-Hans = "存储"
 
 [prefs.disasm.backends]
 en = "Backends"
 tr = "Analiz motorları"
+zh-Hans = "后端"
 
 [prefs.disasm.display]
 en = "Display"
 tr = "Görünüm"
+zh-Hans = "显示"
 
 [prefs.disasm.open_executables_in_disassembler_workspace]
 en = "Open executables in Disassembler workspace"
 tr = "Çalıştırılabilir dosyaları Disassembler’da aç"
+zh-Hans = "在反汇编器工作区中打开可执行文件"
 
 [prefs.disasm.open_executables_hint]
 en = "Open ELF, Mach-O, PE, WebAssembly binaries and .i64/.idb/.bndb databases in the Disassembler block. Quick preview stays on the metadata card."
 tr = "ELF, Mach-O, PE ve WebAssembly dosyaları ile .i64/.idb/.bndb veritabanlarını Disassembler bloğunda açar. Hızlı önizleme dosya bilgilerini gösterir."
+zh-Hans = "在反汇编器块中打开 ELF、Mach-O、PE、WebAssembly 二进制文件及 .i64/.idb/.bndb 数据库。快速预览仍显示元数据卡片。"
 
 [prefs.disasm.active_backend]
 en = "Active backend"
 tr = "Etkin analiz motoru"
+zh-Hans = "当前后端"
 
 [prefs.disasm.active_backend_hint]
 en = "Auto prefers IDA Pro when installed, then Ghidra. Binary Ninja is opt-in."
 tr = "Otomatik seçim önce kuruluysa IDA Pro’yu, sonra Ghidra’yı kullanır. Binary Ninja elle seçilir."
+zh-Hans = "设为“自动”时，若已安装 IDA Pro 则优先使用，其次是 Ghidra。Binary Ninja 需手动选择启用。"
 
 [prefs.disasm.auto]
 en = "Auto"
 tr = "Otomatik"
+zh-Hans = "自动"
 
 [prefs.disasm.static]
 en = "Static"
 tr = "Statik"
+zh-Hans = "仅静态"
 
 [prefs.disasm.looking_for_an_installation]
 en = "Looking for an installation"
 tr = "Kurulum aranıyor"
+zh-Hans = "正在查找安装路径"
 
 [prefs.disasm.checking]
 en = "Checking…"
 tr = "Denetleniyor…"
+zh-Hans = "正在检查…"
 
 [prefs.disasm.ready]
 en = "Ready"
 tr = "Hazır"
+zh-Hans = "就绪"
 
 [prefs.disasm.auto_provision]
 en = "Auto-provision"
 tr = "Otomatik kurulum"
+zh-Hans = "可自动配置"
 
 [prefs.disasm.not_found]
 en = "Not found"
 tr = "Bulunamadı"
+zh-Hans = "未找到"
 
 [prefs.disasm.ready_version]
 en = "Ready · {ver}"
 tr = "Hazır · {ver}"
+zh-Hans = "就绪 · {ver}"
 
 [prefs.disasm.share_database_store_with_omp_pi_omp_agent]
 en = "Share database store with omp/pi (~/.omp/agent)"
 tr = "Veritabanı deposunu omp ve pi ile paylaş (~/.omp/agent)"
+zh-Hans = "与 omp/pi 共享数据库存储目录 (~/.omp/agent)"
 
 [prefs.disasm.shared_store_hint]
 en = "Reuse .i64, Ghidra projects, and .bndb databases alongside coding agents. When off, stores databases inside Tern's config directory."
 tr = "Kodlama ajanlarının da kullandığı .i64, Ghidra projeleri ve .bndb veritabanlarını yeniden kullanır. Kapalıyken veritabanları Tern’in yapılandırma dizininde tutulur."
+zh-Hans = "与编程智能体复用 .i64、Ghidra 项目和 .bndb 数据库。关闭后，数据库将保存在 Tern 的配置目录中。"
 
 [prefs.disasm.custom_store_directory]
 en = "Custom store directory"
 tr = "Özel depo dizini"
+zh-Hans = "自定义存储目录"
 
 [prefs.disasm.custom_store_hint]
 en = "Overrides the default database store location when set."
 tr = "Belirtildiğinde varsayılan veritabanı deposu yerine bu dizin kullanılır."
+zh-Hans = "设置后将覆盖默认的数据库存储位置。"
 
 [prefs.disasm.omp_agent_default]
 en = "~/.omp/agent (default)"
 tr = "~/.omp/agent (varsayılan)"
+zh-Hans = "~/.omp/agent（默认）"
 
 [prefs.disasm.ida_install_directory]
 en = "IDA install directory"
 tr = "IDA kurulum dizini"
+zh-Hans = "IDA 安装目录"
 
 [prefs.disasm.ida_install_dir_hint]
 en = "Directory containing libidalib. Leave empty to auto-detect."
 tr = "libidalib dosyasını içeren dizin. Otomatik algılama için boş bırakın."
+zh-Hans = "包含 libidalib 的目录。留空则自动检测。"
 
 [prefs.disasm.auto_detect]
 en = "Auto-detect"
 tr = "Otomatik algıla"
+zh-Hans = "自动检测"
 
 [prefs.disasm.ida_python]
 en = "IDA Python"
 tr = "IDA Python yorumlayıcısı"
+zh-Hans = "IDA Python"
 
 [prefs.disasm.ida_python_hint]
 en = "Python interpreter with idapro and ida_domain installed. Leave empty to auto-detect."
 tr = "idapro ve ida_domain kurulu olan Python yorumlayıcısı. Otomatik algılama için boş bırakın."
+zh-Hans = "已安装 idapro 和 ida_domain 的 Python 解释器。留空则自动检测。"
 
 [prefs.disasm.ghidra_install_directory]
 en = "Ghidra install directory"
 tr = "Ghidra kurulum dizini"
+zh-Hans = "Ghidra 安装目录"
 
 [prefs.disasm.ghidra_install_dir_hint]
 en = "Ghidra 12+ installation directory. Leave empty to auto-detect or provision."
 tr = "Ghidra 12 veya üzerinin kurulum dizini. Otomatik algılama veya kurulum için boş bırakın."
+zh-Hans = "Ghidra 12+ 安装目录。留空则自动检测或自动配置。"
 
 [prefs.disasm.auto_provision_ghidra_12_jdk]
 en = "Auto-provision Ghidra 12 & JDK"
 tr = "Ghidra 12 ve JDK’yi otomatik kur"
+zh-Hans = "自动配置 Ghidra 12 与 JDK"
 
 [prefs.disasm.binary_ninja_install_directory]
 en = "Binary Ninja install directory"
 tr = "Binary Ninja kurulum dizini"
+zh-Hans = "Binary Ninja 安装目录"
 
 [prefs.disasm.binja_install_dir_hint]
 en = "Binary Ninja installation directory or .app bundle. Leave empty to auto-detect."
 tr = "Binary Ninja kurulum dizini veya .app paketi. Otomatik algılama için boş bırakın."
+zh-Hans = "Binary Ninja 安装目录或 .app 应用包。留空则自动检测。"
 
 [prefs.disasm.binary_ninja_python]
 en = "Binary Ninja Python"
 tr = "Binary Ninja Python yorumlayıcısı"
+zh-Hans = "Binary Ninja Python"
 
 [prefs.disasm.binja_python_hint]
 en = "Python interpreter with the binaryninja module. Leave empty to auto-detect."
 tr = "binaryninja modülünün kurulu olduğu Python yorumlayıcısı. Otomatik algılama için boş bırakın."
+zh-Hans = "已安装 binaryninja 模块的 Python 解释器。留空则自动检测。"
 
 [prefs.disasm.default_view]
 en = "Default view"
 tr = "Varsayılan görünüm"
+zh-Hans = "默认视图"
 
 [prefs.disasm.default_view_hint]
 en = "Primary disassembly surface opened for new binaries."
 tr = "Yeni ikili dosyalar için açılacak ayrıştırma görünümü."
+zh-Hans = "打开新二进制文件时默认显示的主反汇编界面。"
 
 [prefs.disasm.open_pseudocode_split_by_default]
 en = "Open Pseudocode split by default"
 tr = "Sözde kodu varsayılan olarak yan bölmede aç"
+zh-Hans = "默认分栏打开伪代码视图"
 
 [prefs.disasm.pseudocode_split_hint]
 en = "Show the synchronized decompiler beside disassembly on wide panes."
 tr = "Geniş bölmelerde ayrıştırılmış kodun yanında eşzamanlı sözde kodu gösterir."
+zh-Hans = "在较宽的窗格中，与反汇编并排同步显示反编译伪代码。"
 
 [prefs.disasm.show_raw_opcode_bytes]
 en = "Show raw opcode bytes"
 tr = "İşlem kodu baytlarını göster"
+zh-Hans = "显示原始操作码字节"
 
 [prefs.disasm.show_raw_opcode_bytes_hint]
 en = "Display the hex instruction bytes column in Linear Disassembly."
 tr = "Doğrusal ayrıştırmada komut baytlarını onaltılık biçimde gösterir."
+zh-Hans = "在线性反汇编中显示十六进制指令字节列。"
 
 [prefs.disasm.demangle_symbol_names]
 en = "Demangle symbol names"
 tr = "Sembol adlarını okunur biçimde göster"
+zh-Hans = "还原符号修饰名 (Demangle)"
 
 [prefs.disasm.demangle_hint]
 en = "Display human-readable C++, Rust, and Swift symbol names when available."
 tr = "Mümkün olduğunda C++, Rust ve Swift sembol adlarını okunur biçimde gösterir."
+zh-Hans = "可用时显示可读的 C++、Rust 和 Swift 符号名称。"
 
 [prefs.disasm.auto_provision_hint]
 en = "Automatically download and configure Ghidra 12, Temurin JDK, and PyGhidra when IDA Pro is unavailable."
 tr = "IDA Pro kullanılamadığında Ghidra 12, Temurin JDK ve PyGhidra’yı otomatik olarak indirir ve yapılandırır."
+zh-Hans = "在 IDA Pro 不可用时，自动下载并配置 Ghidra 12、Temurin JDK 和 PyGhidra。"
 
 [prefs.disasm.linear]
 en = "Linear"
 tr = "Doğrusal"
+zh-Hans = "线性视图"
 
 [prefs.disasm.graph]
 en = "Graph"
 tr = "Grafik"
+zh-Hans = "图形视图"
 
 [prefs.disasm.title]
 en = "Disassembler"
 tr = "Disassembler"
+zh-Hans = "反汇编器"
 
 [prefs.disasm.lead]
 en = "Binary analysis backends (IDA Pro, Ghidra, Binary Ninja), managed database store, and view defaults."
 tr = "İkili dosya analiz motorları (IDA Pro, Ghidra, Binary Ninja), veritabanı deposu ve varsayılan görünümler."
+zh-Hans = "配置二进制分析后端（IDA Pro、Ghidra、Binary Ninja）、托管数据库存储及默认视图选项。"
 
 [prefs.pages.native_composer_editing_hint]
 en = "Select with {shift} and the arrows or by dragging in omp's composer, then type over it, {cut}, {copy} or {select_all}; {undo} undoes instead of suspending omp. Off, or in Vim mode, every key goes to the program."
 tr = "omp’nin mesaj alanında {shift} ve ok tuşlarıyla ya da sürükleyerek metin seçin. Seçimin üzerine yazabilir, {cut} ile kesebilir, {copy} ile kopyalayabilir veya {select_all} ile tüm metni seçebilirsiniz. {undo}, omp’yi askıya almak yerine son işlemi geri alır. Bu ayar kapalıyken veya Vim modunda tüm tuşlar programa iletilir."
+zh-Hans = "在 omp 的输入区中使用 {shift} 加方向键或拖动选中内容，然后可直接键入替换，或执行{cut}、{copy}、{select_all}；{undo} 将执行撤销而非挂起 omp。关闭此项或处于 Vim 模式时，所有按键都会直接发送给程序。"
 
 [prefs.pages.copy_value]
 en = "Copy {label}"
 tr = "Kopyala · {label}"
+zh-Hans = "复制{label}"
 
 [prefs.pages.cpu_renderer_device]
 en = "CPU renderer: {gpu}"
 tr = "CPU görüntüleyicisi · {gpu}"
+zh-Hans = "CPU 渲染器：{gpu}"
 
 [prefs.databases.remove_extension]
 en = "Remove"
 tr = "Kaldır"
+zh-Hans = "移除"
 
 [prefs.keyboard.in_disassembler]
 en = "In disassembler blocks."
 tr = "Disassembler bloklarında."
+zh-Hans = "在反汇编器块中。"
 
 [prefs.appearance.layout_hint]
 en = "How much chrome frames the terminals ({shortcut} cycles them)."
 tr = "Terminalleri çevreleyen arayüz düzeni. {shortcut} ile düzenler arasında geçiş yapabilirsiniz."
+zh-Hans = "设置终端周围界面边框和控件的显示程度（按 {shortcut} 切换）。"
 
 [prefs.appearance.tabs_hint]
 en = "Along the top, or down the side with every session's tabs ({shortcut})."
 tr = "Sekmeleri üstte veya tüm oturumların sekmeleriyle birlikte yanda gösterir. {shortcut} ile konumu değiştirebilirsiniz."
+zh-Hans = "在顶部显示标签页，或沿侧边列出所有会话的标签页（{shortcut}）。"
 
 [prefs.appearance.hide_side_tabs_hint]
 en = "Side tabs tuck into a strip at the window's edge and slide out while the pointer rests there ({shortcut} hides or shows them)."
 tr = "Yan sekmeler pencerenin kenarında gizlenir ve imleci o kenarda tuttuğunuzda açılır. {shortcut} ile sekmeleri gizleyebilir veya gösterebilirsiniz."
+zh-Hans = "侧边标签栏会收起为窗口边缘的一条窄边，鼠标指针悬停时滑出（按 {shortcut} 显示或隐藏）。"
 
 [prefs.appearance.peek_at_theme]
 en = "Peek at {name}"
 tr = "Önizle · {name}"
+zh-Hans = "预览 {name}"
 
 [prefs.appearance.use_theme]
 en = "Use {name}"
 tr = "Kullan · {name}"
+zh-Hans = "使用 {name}"
 
 [prefs.git.stop_tracking_pattern]
 en = "Stop tracking {pattern}"
 tr = "İzlemeyi bırak · {pattern}"
+zh-Hans = "停止跟踪 {pattern}"
 
 [prefs.host.saved_on_address]
 en = "Saved on {from} · {address}"
 tr = "{from} üzerinde kaydedildi · {address}"
+zh-Hans = "保存于 {from} · {address}"
 
 [prefs.host.retry_in_attempt]
 en = "Retrying in {seconds}s · try {attempt}"
 tr = "{seconds} sn sonra yeniden denenecek · {attempt}. deneme"
+zh-Hans = "将在 {seconds} 秒后重试 · 第 {attempt} 次尝试"
 
 [prefs.host.retry_now_attempt]
 en = "Retrying now · try {attempt}"
 tr = "Yeniden deneniyor · {attempt}. deneme"
+zh-Hans = "正在重试 · 第 {attempt} 次尝试"
 
 [prefs.host.notify_when_unreachable]
 en = "Say when {name} can't be reached or its connection drops; off, only its status shows it"
 tr = "{name} erişilemezse veya bağlantısı kesilirse bildirim gönderir. Kapalıyken bunu yalnızca durumundan görebilirsiniz."
+zh-Hans = "在无法访问 {name} 或其连接中断时发送通知；关闭后仅在其状态中显示"
 
 [prefs.keyboard.shortcut_now_runs]
 en = "{caps} now runs {label}"
 tr = "{caps} artık şu komutu çalıştırır · {label}"
+zh-Hans = "{caps} 现已绑定为“{label}”"
 
 [prefs.keyboard.replaces_shortcuts]
 en = "Instead of {shortcuts}"
 tr = "Değiştirilen komutlar · {shortcuts}"
+zh-Hans = "替代原有的 {shortcuts}"
 
 [prefs.keyboard.bind_digit_hint]
 en = "Record modifiers with a digit; {tenth} shows the tenth. · goto_tab:N"
 tr = "Değiştirici tuşlarla birlikte bir rakama basın. {tenth} onuncu sekmeyi gösterir. · goto_tab:N"
+zh-Hans = "请按下修饰键加数字键；{tenth} 用于切换到第 10 个标签页 · goto_tab:N"
 
 [prefs.keyboard.add_modifier]
 en = "Add {ctrl}, {alt} or {primary}: programs need {key}"
 tr = "{ctrl}, {alt} veya {primary} ekleyin. Programlar {key} tuşunu tek başına kullanır."
+zh-Hans = "请搭配 {ctrl}、{alt} 或 {primary}：{key} 需要留给终端程序使用"
 
 [prefs.hosts.share_sessions_web]
 en = "Let tern web serve offer the sessions on {machine} to browsers. Off, it refuses to start; connecting to other hosts works either way. Phones and other computers can't connect to Windows yet."
 tr = "tern web serve komutu {machine} üzerindeki oturumları tarayıcılara açabilir. Kapalıyken komut başlamaz. Diğer ana makinelere bağlanmaya devam edebilirsiniz. Telefonlar ve diğer bilgisayarlar henüz Windows’a bağlanamaz."
+zh-Hans = "允许 tern web serve 将 {machine} 上的会话提供给浏览器。关闭后将拒绝启动，但仍可正常连接到其他主机。目前尚不支持通过手机或其他电脑连接到 Windows。"
 
 [prefs.hosts.share_sessions_remote]
 en = "Let tern remote serve --user and tern web serve offer the sessions on {machine} to other machines and browsers. Off, both refuse to start; connecting to other hosts works either way."
 tr = "tern remote serve --user ve tern web serve komutları {machine} üzerindeki oturumları diğer bilgisayarlara ve tarayıcılara açabilir. Kapalıyken bu komutlar başlamaz. Diğer ana makinelere bağlanmaya devam edebilirsiniz."
+zh-Hans = "允许 tern remote serve --user 和 tern web serve 将 {machine} 上的会话提供给其他设备和浏览器。关闭后两者均拒绝启动，但仍可正常连接到其他主机。"
 
 [prefs.hosts.keep_name_local]
 en = "Keep {name} to {machine}"
 tr = "{name} yalnızca {machine} üzerinde kalsın"
+zh-Hans = "仅将 {name} 保留在 {machine}"
 
 [prefs.hosts.local_name_hint]
 en = "{name} stays on {machine}: phones and computers that connect here aren't offered it"
 tr = "{name} yalnızca {machine} üzerinde kalır. Buraya bağlanan telefon ve bilgisayarlara gösterilmez."
+zh-Hans = "{name} 仅留在 {machine} 本机：连接到此处的手机和其他电脑不会看到它"
 
 [prefs.pages.omp_folder_profile]
 en = " (omp profile {name})"
 tr = " (omp profili · {name})"
+zh-Hans = "（omp 配置文件 {name}）"
 
 [prefs.pages.omp_folder_android]
 en = " Termux's home is private to Termux: keep omp's folder in shared storage (/sdcard/omp), link ~/.omp/agent to it in Termux, name it here and allow all files access."
 tr = " Termux’un ana dizinine yalnızca Termux erişebilir. omp klasörünü paylaşılan depolama alanında (/sdcard/omp) tutun, Termux’ta ~/.omp/agent konumunu bu klasöre bağlayın, yolu burada belirtin ve tüm dosyalara erişim izni verin."
+zh-Hans = "Termux 的主目录仅限 Termux 私有：请将 omp 文件夹保存在共享存储（/sdcard/omp）中，在 Termux 中创建指向它的符号链接 ~/.omp/agent，在此填写 /sdcard/omp，并授予所有文件访问权限。"
 
 [prefs.pages.omp_folder_hint]
 en = "Where Tern reads omp's theme choice (config.yml) and your themes in themes/, following them as they change. Empty uses the folder omp itself would{profile}.{android}"
 tr = "Tern, omp’nin tema ayarını (config.yml) ve themes/ içindeki temalarınızı buradan okur. Değişiklikler otomatik olarak uygulanır. Boş bırakırsanız omp’nin varsayılan klasörü kullanılır{profile}.{android}"
+zh-Hans = "Tern 会从此处读取 omp 所选的主题（config.yml）以及 themes/ 中的自定义主题，并在修改时自动生效。留空则使用 omp 自身默认的文件夹{profile}。{android}"
 
 [prefs.keyboard.shortcut_already_bound]
 en = "{caps} already does this"
 tr = "{caps} zaten bu işlemi yapıyor"
+zh-Hans = "{caps} 已绑定此操作"
 
 [prefs.appearance.agent_inspector]
 en = "Agent Inspector"

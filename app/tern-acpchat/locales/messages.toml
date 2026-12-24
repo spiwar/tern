@@ -6490,6 +6490,9 @@ vi = "Cho phép gọi công cụ này?"
 zh-Hans = "允许此次工具调用吗？"
 zh-Hant = "允許此次工具呼叫嗎？"
 
+[overlays_permission.subagent_asks]
+en = "Subagent {agent} asks for approval"
+
 [overlays_plan.to_do]
 en = "To do"
 ar = "مهام للإنجاز"

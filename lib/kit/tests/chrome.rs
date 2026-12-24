@@ -10,7 +10,11 @@ use stencil_platform::WindowOptions;
 use stencil_ui::{Document, InlineStyle, Tag, css::Property as P};
 use stencil_window::{App, Doc, Extensions, Mode};
 
-/// Two titled toolbar buttons on the kit, with the chrome.
+/// A path longer than a tooltip is wide, with nowhere to wrap between words.
+const LONG_PATH: &str = "packages/example/src/components/navigation/sidebar/__tests__/fixtures/\
+                         nested_sections/renders_nested_sections_with_long_labels.ts";
+
+/// Titled toolbar buttons on the kit, with the chrome.
 struct Tools {
 	/// The UI.
 	ui: Document,
@@ -38,7 +42,13 @@ impl App for Tools {
 		let mut ui = Document::new();
 		stencil_kit::install(&mut ui, &[&stencil_theme_geist::GEIST]);
 		let body = ui.body();
-		for (class, title, left) in [("a", "New branch  ⌘B", 40), ("b", "Undo  ⌘Z", 80)] {
+		for (class, title, left) in [
+			("a", "New branch  ⌘B".to_owned(), 40),
+			("b", "Undo  ⌘Z".to_owned(), 80),
+			("path", LONG_PATH.to_owned(), 120),
+			("path-key", format!("{LONG_PATH}  ⌘B"), 160),
+			("path-rows", format!("{LONG_PATH}\nModified"), 200),
+		] {
 			let button = ui.create(Tag::Button);
 			ui.add_class(button, class);
 			ui.set_attr(button, "title", title);
@@ -150,4 +160,29 @@ fn tooltips_show_after_a_rest_switch_warm_and_hide_on_press() {
 	run(&mut session, "click .b");
 	run(&mut session, "wait 1000");
 	assert_eq!(shown_keys(&mut session), None, "a press dismisses it");
+}
+
+#[test]
+fn a_path_longer_than_the_tooltip_breaks_inside_it() {
+	let mut session = Session::<Tools>::new(Vec::new()).expect("a GPU");
+	let viewport = Viewport { width: 400.0, height: 300.0, scale: 1.0 };
+	session
+		.open("tips", PathBuf::new(), viewport, false, "")
+		.expect("boots");
+	for anchor in [".path", ".path-key", ".path-rows"] {
+		for line in [format!("hover {anchor}"), "wait 800".to_owned()] {
+			session.control(&line).0.expect(&line);
+		}
+		let doc: &mut Document = session.app().ui();
+		let mut rect = |selector: &str| {
+			let node = dump::query(doc, selector).expect("selector")[0];
+			doc.rect_now(node).raw()
+		};
+		let (tip, label) = (rect(".tooltip"), rect(".tooltip .tt-lbl"));
+		assert!(
+			label.x >= tip.x && label.x + label.w <= tip.x + tip.w,
+			"{anchor}: label {label:?} leaves the tooltip {tip:?}"
+		);
+		assert!(label.h > 16.0, "{anchor}: the path takes several lines");
+	}
 }

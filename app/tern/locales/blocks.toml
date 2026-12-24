@@ -31622,27 +31622,34 @@ zh-Hant = "區塊未懸浮，或目標不是其所在分頁的葉節點"
 [blocks.notebook.try_again]
 en = "Try again"
 tr = "Yeniden dene"
+zh-Hans = "重试"
 
 [blocks.replica.share_terminal]
 en = "Share a terminal view…"
 tr = "Terminal görünümü paylaş…"
+zh-Hans = "共享终端视图…"
 
 [blocks.replica.share_web]
 en = "Share an open web page…"
 tr = "Açık web sayfası paylaş…"
+zh-Hans = "共享已打开的网页…"
 
 [blocks.replica.private_web_unavailable]
 en = "Private native web views are unavailable in this client."
 tr = "Bu istemci gizli web görünümlerini desteklemiyor."
+zh-Hans = "此客户端不支持私密原生网页视图。"
 
 [blocks.replica.no_shareable_panes]
 en = "No shareable panes on this connection"
 tr = "Bu bağlantıda paylaşılabilecek bölme yok"
+zh-Hans = "此连接上没有可共享的窗格"
 
 [blocks.replica.stop_sharing]
 en = "Stop sharing"
 tr = "Paylaşımı durdur"
+zh-Hans = "停止共享"
 
 [blocks.replica.share_with]
 en = "Share {target} with {owner}"
 tr = "{target} görünümünü {owner} ile paylaş"
+zh-Hans = "将 {target} 共享给 {owner}"

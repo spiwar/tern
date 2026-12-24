@@ -15,13 +15,11 @@
 
 use std::{
 	collections::BTreeMap,
-	sync::{
-		Arc,
-		atomic::{AtomicU8, Ordering},
-	},
+	sync::Arc,
 	time::{Duration, Instant},
 };
 
+use parking_lot::{Condvar, Mutex};
 use serde::Deserialize;
 use stencil_thread::{Builder, Qos};
 
@@ -41,14 +39,173 @@ const POLL_TIMEOUT: Duration = Duration::from_secs(WAIT_S + 10);
 /// in a tight loop.
 const LEAST_TURN: Duration = Duration::from_millis(200);
 
-/// A poll's thread ends at its next turn: no question is shown.
-const STOP: u8 = 0;
+/// Lifecycle state of one grant's polling thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+	/// Exit at the next opportunity (no question is shown).
+	Stop,
+	/// Keep polling while questions are shown.
+	Wanted,
+	/// Polling thread has exited.
+	Done,
+}
 
-/// A poll's thread goes on.
-const WANTED: u8 = 1;
+/// Deadline requested by the gateway or local poll pacing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitUntil {
+	/// Wait until this instant unless stopped.
+	At(Instant),
+	/// Requested duration overflowed `Instant`: sleep untimed until stopped.
+	Forever,
+}
 
-/// A poll's thread ended.
-const DONE: u8 = 2;
+impl WaitUntil {
+	fn after(now: Instant, duration: Duration) -> Self {
+		now.checked_add(duration).map_or(Self::Forever, Self::At)
+	}
+
+	fn elapsed(&self, now: Instant) -> bool {
+		matches!(self, Self::At(at) if now >= *at)
+	}
+}
+
+/// Active `Heard::Later` backoff carried across revivals and stop/respawn
+/// cycles so busy surfaces cannot cut short a gateway-requested backoff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Backoff {
+	until:   WaitUntil,
+	attempt: u32,
+}
+
+/// Shared state protected by [`Control`].
+struct Inner {
+	/// Lifecycle state.
+	state:   State,
+	/// Active `Heard::Later` deadline if still pending.
+	backoff: Option<Backoff>,
+}
+
+/// Coordinates stop, revival, backoff preservation, and interruptible sleep for
+/// a grant's polling thread without blocking on long backoff sleeps.
+struct Control {
+	/// Lifecycle state and pending gateway backoff.
+	inner: Mutex<Inner>,
+	/// Notifies a sleeping poller when asked to stop or when the grant ends.
+	wake:  Condvar,
+}
+
+impl Control {
+	/// Starts active (`State::Wanted`), inheriting any unexpired `backoff`.
+	const fn with_backoff(backoff: Option<Backoff>) -> Self {
+		Self { inner: Mutex::new(Inner { state: State::Wanted, backoff }), wake: Condvar::new() }
+	}
+
+	/// Whether polling should continue (`State::Wanted`).
+	fn is_wanted(&self) -> bool {
+		self.inner.lock().state == State::Wanted
+	}
+
+	/// Requests the polling thread to exit and wakes any wait in progress.
+	fn stop(&self) {
+		let mut guard = self.inner.lock();
+		if guard.state == State::Wanted {
+			guard.state = State::Stop;
+			self.wake.notify_all();
+		}
+	}
+
+	/// Keeps an existing thread running if still active or revives a stopping
+	/// one without truncating any active backoff deadline.
+	fn keep_or_revive(&self) -> bool {
+		let mut guard = self.inner.lock();
+		match guard.state {
+			State::Wanted => true,
+			State::Stop => {
+				guard.state = State::Wanted;
+				true
+			},
+			State::Done => false,
+		}
+	}
+
+	/// Atomically transitions from `State::Stop` to `State::Done` before
+	/// exiting the loop.
+	fn try_finish_stop(&self) -> bool {
+		let mut guard = self.inner.lock();
+		if guard.state == State::Stop {
+			guard.state = State::Done;
+			true
+		} else {
+			false
+		}
+	}
+
+	/// Marks the thread done when the gateway forgets the grant.
+	fn finish(&self) {
+		let mut guard = self.inner.lock();
+		guard.state = State::Done;
+		guard.backoff = None;
+		self.wake.notify_all();
+	}
+
+	/// Records or clears the active `Heard::Later` backoff.
+	fn set_backoff(&self, backoff: Option<Backoff>) {
+		self.inner.lock().backoff = backoff;
+	}
+
+	/// Returns the still-unexpired backoff at `now`, clearing an expired one.
+	fn pending_backoff(&self, now: Instant) -> Option<Backoff> {
+		let mut guard = self.inner.lock();
+		if guard.backoff.is_some_and(|b| b.until.elapsed(now)) {
+			guard.backoff = None;
+		}
+		guard.backoff
+	}
+
+	/// Sleeps until `until` unless stopped first (`true` when `until` elapsed).
+	fn wait_until(&self, until: WaitUntil) -> bool {
+		let mut guard = self.inner.lock();
+		while guard.state == State::Wanted {
+			match until {
+				WaitUntil::At(deadline) => {
+					if Instant::now() >= deadline {
+						return true;
+					}
+					if self.wake.wait_until(&mut guard, deadline).timed_out() {
+						return true;
+					}
+				},
+				WaitUntil::Forever => self.wake.wait(&mut guard),
+			}
+		}
+		false
+	}
+
+	/// Checks stop status and waits out any active gateway backoff before the
+	/// next poll; returns `false` once stopped (`State::Done`). Keeping wait
+	/// handling here prevents any revival race from bypassing `Retry-After`.
+	fn before_poll(&self) -> bool {
+		loop {
+			if self.try_finish_stop() {
+				return false;
+			}
+			let Some(backoff) = self.pending_backoff(Instant::now()) else {
+				return true;
+			};
+			if self.wait_until(backoff.until) {
+				self.set_backoff(None);
+			}
+		}
+	}
+
+	/// Sleeps for up to `duration` unless stopped first.
+	fn wait(&self, duration: Duration) -> bool {
+		if duration.is_zero() {
+			return self.is_wanted();
+		}
+		self.wait_until(WaitUntil::after(Instant::now(), duration))
+	}
+}
 
 /// What a grant's poll brought.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,9 +267,8 @@ fn heard(status: u16, retry_after: Option<&str>, body: &[u8]) -> Heard {
 pub(in crate::daemon) struct Poller {
 	/// Tells the loop what each poll brought.
 	report: Arc<dyn Fn(Polled) + Send + Sync>,
-	/// Each grant's thread, by the grant's id: whether it is to go on
-	/// ([`WANTED`], [`STOP`]) or ended ([`DONE`]).
-	polls:  BTreeMap<String, Arc<AtomicU8>>,
+	/// Each grant's thread control, by the grant's id.
+	polls:  BTreeMap<String, Arc<Control>>,
 }
 
 impl Poller {
@@ -122,37 +278,40 @@ impl Poller {
 	}
 
 	/// Polls for `grant`'s answers from now on: its thread goes on when it
-	/// has not ended yet, else a new one starts.
+	/// has not ended yet, else a new one starts while keeping any unexpired
+	/// gateway backoff.
 	pub(in crate::daemon) fn poll(&mut self, grant: &Grant) {
-		let goes_on = self.polls.get(&grant.grant).is_some_and(|state| {
-			state.load(Ordering::SeqCst) == WANTED
-				|| state
-					.compare_exchange(STOP, WANTED, Ordering::SeqCst, Ordering::SeqCst)
-					.is_ok()
-		});
-		if goes_on {
+		if self
+			.polls
+			.get(&grant.grant)
+			.is_some_and(|control| control.keep_or_revive())
+		{
 			return;
 		}
-		let state = Arc::new(AtomicU8::new(WANTED));
+		let inherited = self
+			.polls
+			.get(&grant.grant)
+			.and_then(|control| control.pending_backoff(Instant::now()));
+		let control = Arc::new(Control::with_backoff(inherited));
 		let report = Arc::clone(&self.report);
 		let (id, secret) = (grant.grant.clone(), grant.secret.clone());
 		let url = grant.answers_url(WAIT_S);
-		let theirs = Arc::clone(&state);
+		let theirs = Arc::clone(&control);
 		let spawned = Builder::new("tern-daemon-answers", Qos::Utility)
 			.spawn(move || run(&id, &url, &secret, &theirs, &*report));
 		match spawned {
 			Ok(_) => {
-				self.polls.insert(grant.grant.clone(), state);
+				self.polls.insert(grant.grant.clone(), control);
 			},
 			Err(error) => tracing::error!(%error, "cannot start polling for answers"),
 		}
 	}
 
-	/// Stops polling for grant `grant`'s answers once the poll under way
-	/// returns.
+	/// Stops polling for grant `grant`'s answers once any in-flight poll
+	/// returns, waking any backoff wait immediately.
 	pub(in crate::daemon) fn stop(&self, grant: &str) {
-		if let Some(state) = self.polls.get(grant) {
-			let _ = state.compare_exchange(WANTED, STOP, Ordering::SeqCst, Ordering::SeqCst);
+		if let Some(control) = self.polls.get(grant) {
+			control.stop();
 		}
 	}
 
@@ -166,54 +325,55 @@ impl Poller {
 
 impl Drop for Poller {
 	fn drop(&mut self) {
-		for grant in self.polls.keys() {
-			self.stop(grant);
+		for control in self.polls.values() {
+			control.stop();
 		}
 	}
 }
 
 /// A grant's thread: polls `url` with `secret` and reports what arrives
-/// until `state` says to stop or the gateway ends the grant.
+/// until `control` says to stop or the gateway ends the grant.
 fn run(
 	grant: &str,
 	url: &str,
 	secret: &str,
-	state: &AtomicU8,
+	control: &Control,
 	report: &(dyn Fn(Polled) + Send + Sync),
 ) {
 	let agent = crate::account::http_agent(Some(POLL_TIMEOUT));
-	let mut attempt = 0;
+	let mut attempt = control
+		.pending_backoff(Instant::now())
+		.map_or(0, |b| b.attempt);
 	loop {
-		let stops = state
-			.compare_exchange(STOP, DONE, Ordering::SeqCst, Ordering::SeqCst)
-			.is_ok();
-		if stops {
+		if !control.before_poll() {
 			return;
 		}
 		let began = Instant::now();
 		let heard = poll(&agent, url, secret);
 		// Told to stop meanwhile: what it brought is nobody's any more.
-		if state.load(Ordering::SeqCst) != WANTED {
+		if !control.is_wanted() {
 			continue;
 		}
 		match heard {
 			Heard::Answers(answers) => {
 				attempt = 0;
+				control.set_backoff(None);
 				if answers.is_empty() {
-					std::thread::sleep(LEAST_TURN.saturating_sub(began.elapsed()));
+					let _ = control.wait(LEAST_TURN.saturating_sub(began.elapsed()));
 				} else {
 					report(Polled { grant: grant.to_owned(), heard: Heard::Answers(answers) });
 				}
 			},
 			Heard::Forget(status) => {
-				state.store(DONE, Ordering::SeqCst);
+				control.finish();
 				report(Polled { grant: grant.to_owned(), heard: Heard::Forget(status) });
 				return;
 			},
 			Heard::Later(after) => {
 				let wait = backoff(attempt, roll()).max(after.unwrap_or_default());
 				attempt = attempt.saturating_add(1);
-				std::thread::sleep(wait);
+				let until = WaitUntil::after(Instant::now(), wait);
+				control.set_backoff(Some(Backoff { until, attempt }));
 			},
 		}
 	}
@@ -279,5 +439,108 @@ mod tests {
 		for status in [401, 404, 410] {
 			assert_eq!(heard(status, None, br#"{"answers":[]}"#), Heard::Forget(status));
 		}
+		assert_eq!(heard(429, Some("86400"), b""), Heard::Later(Some(Duration::from_hours(24))));
+	}
+
+	#[test]
+	fn poll_stop_wakes_waits_while_revive_and_respawn_keep_gateway_backoff() {
+		// 1. Stopping wakes both a long wait and an overflow (`Forever`) wait
+		//    promptly so the worker thread can finish.
+		for wait in [Duration::from_secs(60), Duration::MAX] {
+			let control = Arc::new(Control::with_backoff(Some(Backoff {
+				until:   WaitUntil::after(Instant::now(), wait),
+				attempt: 1,
+			})));
+			let worker = Arc::clone(&control);
+			let (ready_tx, ready_rx) = flume::bounded(1);
+			let (done_tx, done_rx) = flume::bounded(1);
+			Builder::new("test-poll-stop", Qos::Utility)
+				.spawn(move || {
+					let _ = ready_tx.send(());
+					let should_poll = worker.before_poll();
+					let _ = done_tx.send(should_poll);
+				})
+				.expect("spawn stop test");
+			ready_rx.recv().expect("worker ready");
+			control.stop();
+			assert_eq!(
+				done_rx.recv_timeout(Duration::from_secs(1)),
+				Ok(false),
+				"stop must wake wait promptly"
+			);
+		}
+
+		// 2a. Deterministically verify stopping and reviving keeps the active
+		//     Retry-After backoff deadline intact when the worker has not yet
+		//     observed `State::Stop`.
+		let started = Instant::now();
+		let control = Control::with_backoff(Some(Backoff {
+			until:   WaitUntil::after(started, Duration::from_millis(250)),
+			attempt: 2,
+		}));
+		control.stop();
+		assert!(control.keep_or_revive());
+		assert_eq!(control.pending_backoff(Instant::now()).map(|b| b.attempt), Some(2));
+		assert!(control.before_poll());
+		assert!(started.elapsed() >= Duration::from_millis(180));
+
+		// 2b. Under real multi-thread contention between `stop()` and
+		//     `keep_or_revive()`, whichever branch wins (revived thread waits
+		//     in `before_poll()`, or thread transitions to `Done` and a
+		//     replacement inherits `pending_backoff`), the next poll cannot
+		//     proceed before the active Retry-After deadline.
+		let started = Instant::now();
+		let until = WaitUntil::after(started, Duration::from_millis(250));
+		let control = Arc::new(Control::with_backoff(Some(Backoff { until, attempt: 1 })));
+		let worker = Arc::clone(&control);
+		let (ready_tx, ready_rx) = flume::bounded(1);
+		let (done_tx, done_rx) = flume::bounded(1);
+		Builder::new("test-poll-revive", Qos::Utility)
+			.spawn(move || {
+				let _ = ready_tx.send(());
+				let should_poll = worker.before_poll();
+				let _ = done_tx.send((should_poll, started.elapsed()));
+			})
+			.expect("spawn revive test");
+		ready_rx.recv().expect("revive worker ready");
+		control.stop();
+		if control.keep_or_revive() {
+			assert!(
+				matches!(
+					done_rx.recv_timeout(Duration::from_millis(80)),
+					Err(flume::RecvTimeoutError::Timeout)
+				),
+				"revive must not cut short remaining backoff"
+			);
+			let (should_poll, elapsed) = done_rx
+				.recv_timeout(Duration::from_secs(2))
+				.expect("backoff settles naturally");
+			assert!(should_poll && elapsed >= Duration::from_millis(180), "{elapsed:?}");
+		} else {
+			assert!(matches!(done_rx.recv_timeout(Duration::from_secs(1)), Ok((false, _))));
+			let inherited = control
+				.pending_backoff(Instant::now())
+				.expect("unexpired backoff survives stop");
+			assert!(Control::with_backoff(Some(inherited)).before_poll());
+			assert!(started.elapsed() >= Duration::from_millis(180));
+		}
+
+		// 3. If a thread exited via `stop()` while holding an unexpired backoff,
+		//    a replacement Control inherits the remaining deadline and attempt.
+		let dead = Control::with_backoff(Some(Backoff {
+			until:   WaitUntil::after(Instant::now(), Duration::from_millis(250)),
+			attempt: 3,
+		}));
+		dead.stop();
+		assert!(!dead.before_poll());
+		assert!(!dead.keep_or_revive());
+		let inherited = dead
+			.pending_backoff(Instant::now())
+			.expect("unexpired backoff survives stop");
+		assert_eq!(inherited.attempt, 3);
+		let respawned = Control::with_backoff(Some(inherited));
+		let started = Instant::now();
+		assert!(respawned.before_poll());
+		assert!(started.elapsed() >= Duration::from_millis(180));
 	}
 }

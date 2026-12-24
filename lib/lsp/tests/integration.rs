@@ -25,10 +25,61 @@ use stencil_lsp::{
 };
 use stencil_textbuf::{ChangeSet, Rope};
 use stencil_thread::{Builder, Qos};
+use tracing::{
+	Event, Level, Metadata, Subscriber,
+	field::{Field, Visit},
+	span,
+};
 
 // Pause exactly one executable search on demand so the test edits an open
 // buffer during startup without timing sleeps or depending on machine load.
 static SEARCH_GATE: Mutex<Option<(flume::Sender<()>, flume::Receiver<()>)>> = Mutex::new(None);
+
+/// Level and error of each failed start logged since the last
+/// [`failed_starts`].
+static FAILED_STARTS: Mutex<Vec<(Level, String)>> = Mutex::new(Vec::new());
+
+struct StartLog;
+
+impl Subscriber for StartLog {
+	fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+		metadata.target() == "stencil_lsp::manager"
+	}
+
+	fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+		span::Id::from_u64(1)
+	}
+
+	fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+
+	fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+
+	fn event(&self, event: &Event<'_>) {
+		struct ErrorField(Option<String>);
+		impl Visit for ErrorField {
+			fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+				if field.name() == "error" {
+					self.0 = Some(format!("{value:?}"));
+				}
+			}
+		}
+		let mut error = ErrorField(None);
+		event.record(&mut error);
+		if let Some(error) = error.0 {
+			FAILED_STARTS
+				.lock()
+				.push((*event.metadata().level(), error));
+		}
+	}
+
+	fn enter(&self, _: &span::Id) {}
+
+	fn exit(&self, _: &span::Id) {}
+}
+
+fn failed_starts() -> Vec<(Level, String)> {
+	std::mem::take(&mut *FAILED_STARTS.lock())
+}
 
 fn test_env(_program: &str) -> HostEnvironment {
 	let gate = SEARCH_GATE.lock().take();
@@ -417,6 +468,7 @@ fn publish_diag<W: std::io::Write>(writer: &mut W, uri: &str, text: &str) {
 }
 
 fn run_tests() {
+	tracing::subscriber::set_global_default(StartLog).unwrap();
 	let exe = std::env::current_exe().expect("current_exe");
 	let dir = std::env::temp_dir().join(format!("stencil-lsp-integ-{}", std::process::id()));
 	std::fs::create_dir_all(&dir).unwrap();
@@ -791,7 +843,56 @@ fn run_tests() {
 
 	warm_servers(enabled_cfg.clone(), &file, &ts, initial);
 	transient_queries(LspConfig { idle_timeout_secs: 0, ..enabled_cfg }, &file, initial);
+	repeated_start_failures(&dir, &exe);
 	let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Closing a server's last document forgets its failure, so every open looks
+/// for the program again. Only news about it is worth a warning.
+fn repeated_start_failures(dir: &Path, exe: &Path) {
+	let workspace = dir.join("late");
+	std::fs::create_dir_all(&workspace).unwrap();
+	std::fs::write(workspace.join("package.json"), "{}").unwrap();
+	let refuse = workspace.join("fail-initialize");
+	let file = workspace.join("main.ts");
+	let program = dir.join(format!("late-server{}", std::env::consts::EXE_SUFFIX));
+	let mut cfg = LspConfig { enabled: true, idle_timeout_secs: 0, ..LspConfig::default() };
+	cfg.servers.insert(
+		"vtsls".to_owned(),
+		serde_json::from_value(json!({ "command": program, "args": ["--mock-server"] })).unwrap(),
+	);
+	let mgr = LspManager::with_host_env(cfg, test_env);
+	// Opens and closes the file; its server must fail with `error` each time.
+	let fail = |error: &str| {
+		mgr.did_open(file.clone(), 1, Rope::from("const x = 1"));
+		let failed = await_status(&mgr, &file, |s| !matches!(s, ServerStatus::Starting));
+		assert!(
+			matches!(&failed.status, ServerStatus::Error(msg) if msg.contains(error)),
+			"{:?}",
+			failed.status
+		);
+		mgr.did_close(&file);
+		let logged = failed_starts();
+		assert_eq!(logged.len(), 1, "{logged:?}");
+		assert!(logged[0].1.contains(error), "{logged:?}");
+		logged[0].0
+	};
+	failed_starts();
+	assert_eq!([(); 3].map(|()| fail("not found")), [Level::WARN, Level::DEBUG, Level::DEBUG]);
+
+	// The installed program is found on the next open; its own error is new.
+	std::fs::write(&refuse, "").unwrap();
+	std::fs::copy(exe, &program).unwrap();
+	assert_eq!([(); 2].map(|()| fail("workspace unavailable")), [Level::WARN, Level::DEBUG]);
+
+	// A successful run makes the same error news again.
+	std::fs::remove_file(&refuse).unwrap();
+	mgr.did_open(file.clone(), 1, Rope::from("const x = 1"));
+	await_status(&mgr, &file, |s| matches!(s, ServerStatus::Ready));
+	mgr.did_close(&file);
+	std::fs::write(&refuse, "").unwrap();
+	assert_eq!([(); 2].map(|()| fail("workspace unavailable")), [Level::WARN, Level::DEBUG]);
+	mgr.shutdown_all();
 }
 
 fn warm_servers(cfg: LspConfig, file: &Path, other: &Path, initial: &str) {

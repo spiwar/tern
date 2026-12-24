@@ -490,9 +490,13 @@ pub enum Update {
 	/// A pane's scrollback arrived ([`Screen::restore_history`]).
 	History {
 		/// The pane.
-		pane:  u64,
+		pane:     u64,
 		/// The scrollback snapshot.
-		bytes: Bytes,
+		bytes:    Bytes,
+		/// The lifecycle instance of the pane's latest screen when the page
+		/// arrived ([`wire::Reply::Snapshot::instance`], 0 before
+		/// [`wire::HIBERNATE_LEVEL`]).
+		instance: u64,
 	},
 	/// Another client changed the structure.
 	Layout {

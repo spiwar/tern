@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
 	AlphaInterpolation, Edges, FillRule, Gradient, GradientColorSpace, GradientGeometry, Path,
-	PreparedStroke,
+	PreparedStroke, renderer::HARD_EDGE,
 };
 
 #[cfg(test)]
@@ -321,8 +321,12 @@ impl Canvas {
 		if let Some(kind) = self.custom_paint(paint) {
 			return Pipe::Paint(kind);
 		}
-		if kind == kind::PATH && paint == NONE && pathless && self.compact {
-			Pipe::SolidPath
+		if kind == kind::PATH && pathless && self.compact {
+			if paint == NONE {
+				Pipe::SolidPath
+			} else {
+				Pipe::PaintedPath
+			}
 		} else if kind != kind::PATH && pathless {
 			match kind {
 				kind::RRECT if paint == NONE => Pipe::Rect,
@@ -347,10 +351,107 @@ impl Canvas {
 		PaintKind::from_id(header[1] as u16)
 	}
 
-	/// The narrowest pipeline that composites `comp` on `surf` with `pipe`'s
-	/// blend: a pathless or blit composite for a normal blend whose shape and
-	/// clips are rounded rects.
-	pub(super) fn comp_pipe(&self, surf: &Surf, pipe: Pipe, comp: &Comp) -> Pipe {
+	/// The narrowest pipeline that composites `comp` on `surf` as `pipe`
+	/// would. A square clip on the pixel grid becomes an edge of the quad, so
+	/// the fragment stage neither reads nor evaluates it.
+	fn narrow_comp(&self, surf: &Surf, pipe: Pipe, comp: &mut Comp) -> Pipe {
+		let narrow = match (pipe, comp.params[1]) {
+			(Pipe::Comp(BlendMode::Normal), 0.0) => self.narrow_layer(surf, comp),
+			(Pipe::Comp(BlendMode::Normal), 1.0) => self
+				.narrow_backdrop(surf, comp)
+				.then_some(Pipe::CompBackdrop),
+			(Pipe::Comp(BlendMode::DestinationOut), 3.0) => self
+				.narrow_backdrop(surf, comp)
+				.then_some(Pipe::CompBackdropPunch),
+			_ => None,
+		};
+		narrow.unwrap_or_else(|| self.comp_pipe(pipe, comp))
+	}
+
+	/// [`Self::narrow_comp`] for a layer or image over its parent. `None`
+	/// leaves `comp` as it was.
+	fn narrow_layer(&self, surf: &Surf, comp: &mut Comp) -> Option<Pipe> {
+		if !self.whole_pixels(surf) {
+			return None;
+		}
+		// No mask, a linear one, or a linearly sampled image.
+		let mask = comp.params[3];
+		if (matches!(mask, 0.0 | 1.0) || mask == -1.0 && comp.quad.contains_rect(&comp.src))
+			&& let Some(quad) = self.aligned_quad(surf, comp)
+			// Trimming vertices changes interpolation rounding, which a hard
+			// stop turns into a visible step.
+			&& (mask != 1.0 || quad == comp.quad || !self.mask_has_hard_stop(comp))
+		{
+			comp.quad = quad;
+			comp.params[2] = row_bits(NONE);
+			return Some(if mask == 1.0 {
+				Pipe::CompLinearMask
+			} else {
+				Pipe::CompBlit
+			});
+		}
+		if mask != 0.0 {
+			return None;
+		}
+		let (sx, sy, tx, ty) = upright(&comp.m)?;
+		let clip = comp.params[2].to_bits();
+		let bounds = project_bounds(&comp.m, &comp.quad)?;
+		// A square shape past the source's edge ramp covers all of it.
+		let bare = comp.shape.w == 0.0
+			|| comp.shape.w > 0.0
+				&& comp.sr0 == [0.0; 4]
+				&& comp.sr1 == [0.0; 4]
+				&& comp
+					.shape
+					.contains_rect(&comp.src.outset(2.0 / (surf.scale * sx.min(sy))));
+		if !bare && !self.lone_rrect(comp) {
+			return None;
+		}
+		let (rounded, trimmed) = self.trim_to_clips(surf, clip, bounds)?;
+		// The pipeline evaluates one rounded rect.
+		if !bare && rounded != NONE {
+			return None;
+		}
+		if trimmed != bounds {
+			comp.quad =
+				Rect::new((trimmed.x - tx) / sx, (trimmed.y - ty) / sy, trimmed.w / sx, trimmed.h / sy);
+		}
+		comp.params[2] = row_bits(rounded);
+		Some(if bare && rounded == NONE {
+			Pipe::CompEdgeBlit
+		} else {
+			Pipe::CompRRect
+		})
+	}
+
+	/// Whether [`Pipe::CompBackdrop`] and its punch draw the backdrop
+	/// composite `comp`, its square clips then trimmed into its quad. Not
+	/// under MSAA, where the general path reads the backdrop at each sample.
+	fn narrow_backdrop(&self, surf: &Surf, comp: &mut Comp) -> bool {
+		if !self.whole_pixels(surf) || comp.params[3] != 0.0 || !self.lone_rrect(comp) {
+			return false;
+		}
+		let Some((sx, sy, tx, ty)) = upright(&comp.m) else {
+			return false;
+		};
+		let clip = comp.params[2].to_bits();
+		if clip == NONE {
+			return true;
+		}
+		let Some((NONE, trimmed)) = project_bounds(&comp.m, &comp.quad)
+			.and_then(|bounds| self.trim_to_clips(surf, clip, bounds))
+		else {
+			return false;
+		};
+		comp.quad =
+			Rect::new((trimmed.x - tx) / sx, (trimmed.y - ty) / sy, trimmed.w / sx, trimmed.h / sy);
+		comp.params[2] = row_bits(NONE);
+		true
+	}
+
+	/// The pipeline of a composite [`Self::narrow_comp`] cannot narrow: a
+	/// pathless one where its shape and clips are rounded rects.
+	fn comp_pipe(&self, pipe: Pipe, comp: &Comp) -> Pipe {
 		let Pipe::Comp(mode) = pipe else { return pipe };
 		if (mode != BlendMode::Normal && !self.compact)
 			|| !self.pathless_clip(comp.params[2].to_bits())
@@ -358,11 +459,7 @@ impl Canvas {
 			return pipe;
 		}
 		if mode == BlendMode::Normal && comp.shape.w >= 0.0 {
-			return if self.blit_comp(surf, comp) {
-				Pipe::CompBlit
-			} else {
-				Pipe::CompPathless
-			};
+			return Pipe::CompPathless;
 		}
 		// A backdrop and its punch can have a local ShapeSet. Its local
 		// clip is a separate chain and can itself include a retained path.
@@ -375,30 +472,6 @@ impl Canvas {
 			return Pipe::CompactComp(mode);
 		}
 		pipe
-	}
-
-	/// A whole, pixel-aligned raster needs no geometric edge coverage. Keep
-	/// fractional transforms, masks, rounded clips and MSAA on the general path.
-	pub(super) fn blit_comp(&self, surf: &Surf, c: &Comp) -> bool {
-		// Unmasked layer or a linearly sampled image, respectively.
-		if c.params[1] != 0.0 || !matches!(c.params[3], 0.0 | -1.0) || !self.whole_pixels(surf) {
-			return false;
-		}
-		let shift = c.m.w_axis.truncate().truncate();
-		if c.m != Mat4::from_translation(shift.extend(0.0)) {
-			return false;
-		}
-		if !c.quad.contains_rect(&c.src) {
-			return false;
-		}
-		if c.shape.w > 0.0
-			&& (c.sr0 != [0.0; 4] || c.sr1 != [0.0; 4] || !c.shape.contains_rect(&c.src))
-		{
-			return false;
-		}
-		let bounds = c.src + shift;
-		let clip = c.params[2].to_bits();
-		surf.pixel_aligned(bounds) && self.square_clips_contain(clip, bounds)
 	}
 
 	/// Whether a pixel of `surf` lying inside an edge is covered in full: one
@@ -429,6 +502,93 @@ impl Canvas {
 			clip = parent;
 		}
 		true
+	}
+
+	/// The part of `c`'s source (local px) its square clips leave, for a
+	/// composite that only moves it and whose every edge lands on the pixel
+	/// grid: no pixel of it is partly covered.
+	fn aligned_quad(&self, surf: &Surf, c: &Comp) -> Option<Rect> {
+		let shift = c.m.w_axis.truncate().truncate();
+		if c.m != Mat4::from_translation(shift.extend(0.0)) {
+			return None;
+		}
+		let visible = c.quad.intersect(&c.src);
+		if c.shape.w < 0.0
+			|| c.shape.w > 0.0
+				&& (c.sr0 != [0.0; 4] || c.sr1 != [0.0; 4] || !c.shape.contains_rect(&visible))
+		{
+			return None;
+		}
+		let bounds = visible + shift;
+		if visible.is_empty() || !surf.near_pixel_aligned(bounds) {
+			return None;
+		}
+		let (NONE, trimmed) = self.trim_to_clips(surf, c.params[2].to_bits(), bounds)? else {
+			return None;
+		};
+		Some(if trimmed == bounds {
+			visible
+		} else {
+			trimmed - shift
+		})
+	}
+
+	/// Whether `c`'s own shape is one rounded rect: its box, or a shape
+	/// record of a single member without a local clip.
+	fn lone_rrect(&self, c: &Comp) -> bool {
+		c.shape.w > 0.0
+			|| c.shape.w < 0.0
+				&& c.sr0[1].to_bits() == NONE
+				&& self.bufs.data[c.sr0[0].to_bits() as usize] == [1.0, 0.0, 0.0, 0.0]
+	}
+
+	/// `bounds` (parent px) within the square clips of the chain `clip`, and
+	/// the chain's one rounded clip, if any (`NONE`). `None` when a square
+	/// clip's edge partly covers pixels, a second clip is rounded, the chain
+	/// holds other shapes, or nothing is left.
+	fn trim_to_clips(&self, surf: &Surf, mut clip: u32, bounds: Rect) -> Option<(u32, Rect)> {
+		let mut rounded = NONE;
+		let mut trimmed = bounds;
+		let aligned = surf.near_pixel_aligned(bounds);
+		while clip != NONE {
+			let [rect, r0, r1, record] = [0, 1, 2, 3].map(|row| self.bufs.data[clip as usize + row]);
+			if record[0] > 0.5 {
+				return None;
+			}
+			let rect = Rect::from(rect);
+			if r0 == [0.0; 4] && r1 == [0.0; 4] {
+				if surf.near_pixel_aligned(rect) {
+					trimmed = trimmed.intersect(&rect);
+				} else {
+					// Its ramp must miss every pixel center drawn.
+					let reach = if aligned { 0.0 } else { self.clip_pad(surf) };
+					if !rect.outset(-reach).contains_rect(&trimmed) {
+						return None;
+					}
+				}
+			} else if rounded == NONE {
+				rounded = clip;
+			} else {
+				return None;
+			}
+			let parent = record[1].to_bits();
+			if parent >= clip {
+				break;
+			}
+			clip = parent;
+		}
+		(!trimmed.is_empty()).then_some((rounded, trimmed))
+	}
+
+	/// Whether `c`'s mask steps: two neighboring stops share an offset, or it
+	/// repeats and starts over.
+	fn mask_has_hard_stop(&self, c: &Comp) -> bool {
+		let start = c.extra[2] as usize;
+		let stops = &self.bufs.data[start..start + c.extra[3] as usize];
+		stops
+			.first()
+			.is_some_and(|[_, _, repeating, _]| *repeating > 0.5)
+			|| stops.windows(2).any(|pair| pair[1][0] <= pair[0][0])
 	}
 
 	/// Antialiasing reach of a clip edge on `surf`, in logical px: a pixel
@@ -494,6 +654,14 @@ impl Canvas {
 					},
 					_ => pipe,
 				}
+			} else if pipe == Pipe::Shadow {
+				if p.p0[0] * surf.scale < 0.1 {
+					Pipe::ShadowSharp
+				} else if p.clip == NONE && p.p0[1] <= 0.5 {
+					Pipe::ShadowSimple
+				} else {
+					pipe
+				}
 			} else {
 				pipe
 			}
@@ -516,12 +684,8 @@ impl Canvas {
 	pub(super) fn push_comp(&mut self, surf: &mut Surf, mut comp: Comp, pipe: Pipe, tex: Tex) {
 		// Every composite's first parameter is its opacity.
 		comp.params[0] *= surf.alpha;
-		let pipe = self.comp_pipe(surf, pipe, &comp);
-		if pipe == Pipe::CompBlit {
-			// Integer source edges give the padded AA fringe zero coverage.
-			// Omit it rather than sampling clamped edge texels outside the source.
-			comp.quad = comp.src;
-		}
+		let pipe = self.narrow_comp(surf, pipe, &mut comp);
+		surf.opaque_pixels &= !pipe.lowers_alpha();
 		let bounds = project_bounds(&comp.m, &comp.quad).unwrap_or(surf.bounds);
 		surf.touch(bounds);
 		let idx = self.bufs.comps.len() as u32;
@@ -562,8 +726,8 @@ impl Canvas {
 
 	/// The part of `c`'s source (its local px, on `surf`'s pixel grid) that
 	/// every clip and source edge covers fully, for an unmasked, untransformed
-	/// raster [`Self::blit_comp`] turns down. `None` where splitting it off
-	/// would not pay.
+	/// raster [`Self::narrow_comp`] cannot copy whole. `None` where splitting it
+	/// off would not pay.
 	fn blit_core(&self, surf: &Surf, c: &Comp) -> Option<Rect> {
 		#[cfg(test)]
 		if WHOLE_RASTERS.get() {
@@ -580,7 +744,7 @@ impl Canvas {
 		if c.m != Mat4::from_translation(shift.extend(0.0)) || !c.quad.contains_rect(&c.src) {
 			return None;
 		}
-		if self.blit_comp(surf, c) {
+		if self.aligned_quad(surf, c).is_some() {
 			return None;
 		}
 		let bounds = c.src + shift;
@@ -1070,19 +1234,38 @@ impl Canvas {
 		};
 		let (l, t) = (l.max(quad.x), t.max(quad.y));
 		let (r, b) = (r.min(quad.right()), b.min(quad.bottom()));
+		// Snap inner seams to the exact f32 values vertex positions reconstruct,
+		// keeping them inside the cutout (already inset by `pad`).
+		let h0 = t - quad.y;
+		let t = quad.y + h0;
+		let w1 = l - quad.x;
+		let l = quad.x + w1;
+		let h1 = b - t;
+		let b = t + h1;
+		if l >= r || t >= b {
+			return None;
+		}
+		let mut w2 = quad.right() - r;
+		if r + w2 < quad.right() {
+			w2 = w2.next_up();
+		}
+		let mut h3 = quad.bottom() - b;
+		if b + h3 < quad.bottom() {
+			h3 = h3.next_up();
+		}
 		let strips = [
-			Rect::from_origin_size(quad.origin(), Size::new(quad.w, t - quad.y)),
-			Rect::new(quad.x, t, l - quad.x, b - t),
-			Rect::new(r, t, quad.right() - r, b - t),
-			Rect::new(quad.x, b, quad.w, quad.bottom() - b),
+			Rect::from_origin_size(quad.origin(), Size::new(quad.w, h0)),
+			Rect::new(quad.x, t, w1, h1),
+			Rect::new(r, t, w2, h1),
+			Rect::new(quad.x, b, quad.w, h3),
 		];
-		// Vertex position is origin + size. If a difference can't reconstruct
-		// its endpoint in f32, don't risk a rasterization crack or doubled seam.
+		// Verify interior seams match bit-for-bit (zero crack, zero doubled seam)
+		// and outer edges reach quad without shrinking.
 		(strips[0].bottom() == t
 			&& strips[1].right() == l
 			&& strips[1].bottom() == b
-			&& strips[2].right() == quad.right()
-			&& strips[3].bottom() == quad.bottom())
+			&& strips[2].right() >= quad.right()
+			&& strips[3].bottom() >= quad.bottom())
 		.then_some(strips)
 	}
 

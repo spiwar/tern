@@ -133,20 +133,25 @@ impl Main {
 		if !agent.prompt.is_empty() {
 			nodes.push(assignment("assignment", agent.prompt));
 		}
-		for (i, part) in agent.parts().enumerate() {
+		let running = !agent.tool.status.settled();
+		let mut parts = agent.parts().enumerate().peekable();
+		while let Some((i, part)) = parts.next() {
 			nodes.push(match part {
 				ChildPart::Prompt(text) => assignment(&format!("prompt:{i}"), text),
 				ChildPart::Call(call) => tools::node(call, &tools),
-				ChildPart::Reply(text) | ChildPart::Thought(text) => {
-					let mut md = ui::md(text).key("text");
-					if matches!(part, ChildPart::Thought(_)) {
-						md = md.role("omp.think").tone("muted");
+				ChildPart::Reply(text) => reply(i).child(ui::md(text).key("text")).into(),
+				ChildPart::Thought { text, started, took } => {
+					let live = running && parts.peek().is_none();
+					let id = format!("main.reply:{i}.thought");
+					let thought = transcript::thinking(text, started, took, live, &id, "thought", cx);
+					// The answer to a thought is in its reply, as in the main chat.
+					let answer =
+						|(_, part): &(usize, ChildPart<'_>)| matches!(part, ChildPart::Reply(_));
+					let mut reply = reply(i).prop("at", started).child(thought);
+					if let Some((_, ChildPart::Reply(text))) = parts.next_if(answer) {
+						reply = reply.child(ui::md(text).key("text"));
 					}
-					ui::col()
-						.key(format!("reply:{i}"))
-						.role("omp.assistant")
-						.child(md)
-						.into()
+					reply.into()
 				},
 			});
 		}
@@ -241,6 +246,11 @@ impl Main {
 			},
 		}
 	}
+}
+
+/// The column of a child's reply that starts with its part `i`.
+fn reply(i: usize) -> ui::Col<Msg> {
+	ui::col().key(format!("reply:{i}")).role("omp.assistant")
 }
 
 /// An assignment is a message to the child, never a rewind point of the parent.

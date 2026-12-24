@@ -283,8 +283,11 @@
 //! (`generation`) and each page request gives back: one asked in a
 //! numbering whose lines below its `before` moved since is answered by the
 //! screen afresh and a `Synced` with where paging starts now, whatever
-//! connection asks; and no replay spans a renumbering. Older windows get
-//! the screens pushed as above.
+//! connection asks; and no replay spans a renumbering. A page may travel on
+//! a stream of its own and arrive after a screen sent later, so it names the
+//! request it answers (`request`, level 97), and the window drops one it
+//! asked for before the pane's latest screen. Older windows get the screens
+//! pushed as above.
 //!
 //! Each connection has a byte limit on queued replies, including writes in
 //! progress. The remote service shares its limit across that viewer's streams.

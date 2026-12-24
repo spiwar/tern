@@ -17,7 +17,6 @@
 //! every style shows the generic face (`…`, `—`, nothing). The tooltip and
 //! the level are the generic face's; the card tells the rest.
 
-use stencil_i18n::tr;
 use stencil_ui::{
 	InlineStyle, SvgElement, Tag,
 	css::{Length, Property, Value},
@@ -25,7 +24,7 @@ use stencil_ui::{
 
 use super::{
 	super::{
-		draw::{Glyph, Tree},
+		draw::{Glyph, Tree, logo},
 		tree::El,
 	},
 	Cx, Face, StyleDef, reading,
@@ -61,14 +60,7 @@ pub fn face(cx: &Cx<'_>, provider: &str, style: &str) -> Face {
 	if style == "text" || shown.is_empty() {
 		return generic;
 	}
-	let logo = El::icon(
-		"wg-ico",
-		Glyph::Named(tr!(
-			"widgets.skins_usage.provider",
-			provider = stencil_i18n::Arg::display(&provider),
-		)),
-	);
-	let mut els = vec![logo];
+	let mut els = vec![El::icon("wg-ico", Glyph::Icon(logo(provider)))];
 	match style {
 		"bar" => els.extend(accounts(p, &shown, cx)),
 		"ring" => els.extend(rings(p, &shown, cx)),

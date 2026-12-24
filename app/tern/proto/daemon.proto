@@ -584,6 +584,9 @@ message Request {
     // lines below `before` since (a resize rewrapped them, output folded),
     // it answers with a fresh `Snapshot` and `Synced` instead of a page.
     uint64 generation = 4;
+    // Names this request in the page answering it, never 0 (level 97; 0
+    // from older windows).
+    uint64 request = 5;
   }
   // The panes this window shows now, the focused one first (level 42): the
   // network service sends their streams ahead of the others, and the daemon
@@ -1425,6 +1428,10 @@ message Reply {
     // The scrollback numbering `top` counts in, for the next
     // `Request.HistoryPage` (level 42; 0 from older daemons).
     uint64 generation = 6;
+    // The `request` of the `Request.HistoryPage` this answers (level 97; 0
+    // from older daemons and for scrollback nothing asked for). A window
+    // drops the answer to a request made before the pane's latest screen.
+    uint64 request = 7;
   }
   // Program output of a pane, raw as the program wrote it.
   message Output {
@@ -1884,7 +1891,8 @@ message Reply {
     string reply = 2;
   }
   // What omp session `id` (`Request.Omp`) reports (level 29): `reply` is
-  // `daemon::omp::OmpReply` JSON.
+  // `daemon::omp::OmpReply` JSON. The failures `Failed` and `Unread` go to
+  // windows of level 98 on; older ones get them in words, as `Exited`.
   message Omp {
     uint64 id = 1;
     string reply = 2;

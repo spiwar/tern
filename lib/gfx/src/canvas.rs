@@ -133,7 +133,7 @@ mod tests;
 #[cfg(native)]
 pub use fragments::Showing;
 use fragments::*;
-pub use fragments::{Encoding, Fragments, Recorded, Rendered, bounds_reach};
+pub use fragments::{Encoding, Fragments, Recorded, Rendered, bounds_reach, measured};
 
 /// Most fragment levels below a scene that are planned (deeper references
 /// draw nothing).
@@ -557,7 +557,7 @@ impl View {
 	pub(crate) fn frame_dims(self, sh: &Shared) -> [u32; 2] {
 		let [w, h] = self.px;
 		let [cw, ch] = self.window.map_or(self.px, |v| v.cap);
-		sh.bucket([w.max(cw), h.max(ch)])
+		sh.frame_bucket([w.max(cw), h.max(ch)])
 	}
 }
 
@@ -694,6 +694,17 @@ pub struct SurfaceChain {
 	pub(crate) hold:          u32,
 }
 
+/// A layer looked up in the raster cache (`Canvas::plan_layer`).
+#[derive(Clone, Copy, Debug)]
+pub struct LayerLookup {
+	/// Its content, wherever it lies.
+	pub(crate) content: u64,
+	/// The raster looked up: that content on its texel grid.
+	pub(crate) key:     u64,
+	/// Whether no such raster was there.
+	pub(crate) missed:  bool,
+}
+
 /// The plan's instance, composite, uniform and op streams, with the previous
 /// plan's for reuse.
 #[derive(Debug)]
@@ -704,12 +715,11 @@ pub struct PlanBuffers {
 	pub(crate) prim_count:        usize,
 	pub(crate) runs:              crate::plan::GlyphRuns,
 	/// The layers this plan looked up in the raster cache, by the index of
-	/// their command: their content and whether no raster of it was there
-	/// (`Canvas::plan_layer`).
-	pub(crate) layers:            HashMap<usize, (u64, bool)>,
+	/// their command (`Canvas::plan_layer`).
+	pub(crate) layers:            HashMap<usize, LayerLookup>,
 	/// The previous plan's `layers`: one that found no raster then and holds
 	/// other content now draws without a raster.
-	pub(crate) prev_layers:       HashMap<usize, (u64, bool)>,
+	pub(crate) prev_layers:       HashMap<usize, LayerLookup>,
 	pub(crate) comps:             Vec<Comp>,
 	pub(crate) data:              Vec<[f32; 4]>,
 	pub(crate) globals:           Vec<Globals>,
@@ -927,12 +937,27 @@ fn place_glyphs(
 }
 
 impl Shared {
-	/// Pooled texture size for a logical extent: 64 px steps up to 256 px,
-	/// then deterministic 1/4-octave steps, at most the device limit.
+	/// Pooled texture size for a logical extent: 64 px steps up to 512 px,
+	/// then deterministic 1/8-octave steps, at most the device limit.
 	fn bucket(&self, extent: [u32; 2]) -> [u32; 2] {
+		self.size_class(extent, 8)
+	}
+
+	/// [`Self::bucket`] of a persistent frame target, in 1/4-octave steps
+	/// past 256 px. A resize replaces the frame at every step it crosses, and
+	/// the [`Recycler`] keeps the old ones for a while: finer steps would hold
+	/// more memory meanwhile than they save. Each is a `bucket` size too, so
+	/// a frame let go still serves other targets.
+	fn frame_bucket(&self, extent: [u32; 2]) -> [u32; 2] {
+		self.size_class(extent, 4)
+	}
+
+	/// `extent` rounded up to `1/steps` of its next power of two, at least
+	/// 64 px.
+	fn size_class(&self, extent: [u32; 2], steps: u32) -> [u32; 2] {
 		extent.map(|v| {
 			let v = v.max(1);
-			let step = (v.next_power_of_two() >> 2).max(64);
+			let step = (v.next_power_of_two() / steps).max(64);
 			let size = v.next_multiple_of(step);
 			// llvmpipe bakes pot_width and pot_height into native sampling
 			// code (lp_static_texture_state). Crossing either boundary can
@@ -1064,7 +1089,7 @@ impl Canvas {
 	/// A canvas with nothing drawn and no frame streams yet.
 	pub(crate) fn new(device: &gpu::Device) -> Self {
 		Self {
-			compact:  device.info().is_llvmpipe(),
+			compact:  device.info().uses_compact_pipelines(),
 			frame:    FrameState {
 				frame_target: None,
 				frame_key:    [0; 4],

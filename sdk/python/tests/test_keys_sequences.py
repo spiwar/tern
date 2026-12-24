@@ -32,6 +32,10 @@ def _decode(data: bytes, split: int | None = None) -> list[Key]:
         (b"\x1b[27;5;32~", Key("space", ctrl=True)),
         (b"\x1b[27;2;97~", Key("a", "A", shift=True)),
         (b"\x1b[27;2;32~", Key("space", " ", shift=True)),
+        (b"\x1b[27;5;57455~", Key("\ue06f", ctrl=True)),
+        (b"\x1b[27;5;57504~", Key("\ue0a0", ctrl=True)),  # Powerline branch glyph above U+E06E
+        (b"\x1b[27;2;57504~", Key("\ue0a0", "\ue0a0", shift=True)),
+        (b"\x1b[27;5;63743~", Key("\uf8ff", ctrl=True)),
     ],
 )
 def test_modify_other_keys_sequences_decode_with_all_splits(seq: bytes, want: Key) -> None:
@@ -50,6 +54,8 @@ def test_modify_other_keys_sequences_decode_with_all_splits(seq: bytes, want: Ke
         b"\x1b[27;5;1114112~",  # past U+10FFFF
         b"\x1b[27;5;" + b"9" * 5000 + b"~",  # more digits than `int` takes
         b"\x1b[27;5;57358~",  # kitty private-use code, not a modifyOtherKeys code
+        b"\x1b[27;5;57344~",  # U+E000, first functional private-use code
+        b"\x1b[27;5;57454~",  # U+E06E, last functional private-use code
     ],
 )
 def test_modify_other_keys_releases_and_invalid_codes_are_dropped(seq: bytes) -> None:
@@ -76,9 +82,37 @@ def test_cursor_position_reports_are_dropped_but_f3_is_kept() -> None:
         (b"\x1b\x1b[A", [Key("up", alt=True)]),
         (b"\x1b\x1bOP", [Key("f1", alt=True)]),
         (b"\x1b\x1b[Z", [Key("tab", alt=True, shift=True)]),
+        (b"\x1b\x1b[", [Key("escape", alt=True), Key("[", "[")]),
+        (b"\x1b\x1bO", [Key("escape", alt=True), Key("o", "O", shift=True)]),
     ],
 )
 def test_alt_escape_keeps_escape_and_next_key(data: bytes, want: list[Key]) -> None:
     assert _decode(data) == want
     for split in range(1, len(data)):
         assert _decode(data, split) == want, f"split {split}"
+
+
+def test_modify_other_keys_expanding_lowercase_matches_plain_input() -> None:
+    # U+0130 lowercases to two code points; both encodings share one normalization rule.
+    typed = _decode("İ".encode())
+    assert typed == [Key("İ", "İ", shift=True)]
+    plain_mok = b"\x1b[27;1;304~"
+    assert _decode(plain_mok) == typed
+    ctrl_mok = b"\x1b[27;5;304~"
+    assert _decode(ctrl_mok) == [Key("İ", ctrl=True, shift=True)]
+    for seq, want in ((plain_mok, typed), (ctrl_mok, [Key("İ", ctrl=True, shift=True)])):
+        for split in range(1, len(seq)):
+            assert _decode(seq, split) == want, f"split {split}"
+
+
+def test_alt_escape_before_a_cut_off_sequence_types_none_of_it() -> None:
+    data = b"\x1b\x1b[1;5"
+    for split in range(1, len(data)):
+        assert _decode(data, split) == [], f"split {split}"
+
+
+def test_alt_escape_before_paste_start_initializes_paste_once() -> None:
+    assert _decode(b"\x1b\x1b[200~hello\x1b[201~") == [Key("paste", "hello")]
+    data = b"\x1b\x1b[200~hi\x1b[201~"
+    for split in range(1, len(data)):
+        assert _decode(data, split) == [Key("paste", "hi")], f"split {split}"

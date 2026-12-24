@@ -250,6 +250,11 @@ pub(super) struct PaneState {
 	pub(super) cold_inbox:      Option<Inbox>,
 	/// Highest lifecycle instance accepted for this pane.
 	pub(super) last_instance:   u64,
+	/// Lifecycle instance of the latest screen (`Reply::Snapshot` or
+	/// `Reply::Hibernated`), used to tag incoming [`Reply::History`] pages so a
+	/// late cold page arriving after [`Reply::Waking`] is not attributed to the
+	/// incoming live instance.
+	pub(super) screen_instance: u64,
 	/// In-flight atomic [`Request::RestartPane`] id, if any.
 	pub(super) pending_restart: Option<u64>,
 	/// Receipts received but not yet returned for this particular mirror.
@@ -857,6 +862,7 @@ impl Shared {
 			if instance > state.last_instance {
 				state.last_instance = instance;
 			}
+			state.screen_instance = instance;
 			if restart_id != 0 && state.pending_restart == Some(restart_id) {
 				state.pending_restart = None;
 			}
@@ -997,9 +1003,22 @@ impl Shared {
 				self.snapshot(pane, (cols, rows), exited, keep_open, screen, instance, restart_id);
 				self.notify(Capability::Session);
 			},
-			Reply::History { pane, bytes, top, more, generation, .. } => {
-				self.push(Update::History { pane, bytes });
-				self.schedule(|panes, out| panes.pull.paged(pane, (top, generation), more, out));
+			Reply::History { pane, bytes, top, more, generation, request, .. } => {
+				let mut instance = None;
+				self.schedule(|panes, out| {
+					if panes
+						.pull
+						.paged(pane, request, (top, generation), more, out)
+					{
+						let state = panes.map.get(&pane);
+						instance = Some(state.map_or(0, |state| state.screen_instance));
+					}
+				});
+				let Some(instance) = instance else {
+					tracing::debug!(pane, request, "scrollback page of an earlier screen dropped");
+					return;
+				};
+				self.push(Update::History { pane, bytes, instance });
 			},
 			Reply::Exited { pane, status } => {
 				{
@@ -1112,6 +1131,7 @@ impl Shared {
 					if instance > state.last_instance {
 						state.last_instance = instance;
 					}
+					state.screen_instance = instance;
 					state.child_pid = None;
 					self.discard_inbox(panes, pane);
 					panes.checkpoint.take_if(|(of, ..)| *of == pane);

@@ -36,8 +36,9 @@
 //!   `_meta["openhands.dev/metrics"].status_line` ([`status_line`]).
 //! - Kimi, Qwen: auth methods in an error's `data.authMethods`
 //!   ([`error_auth_methods`]).
-//! - Antigravity: its step list as `update_steps` tool calls ([`steps`]), and
-//!   steering by another `session/prompt` ([`prompt_steering`]).
+//! - Antigravity: its step list as `update_steps` tool calls ([`steps`]),
+//!   steering by another `session/prompt` ([`prompt_steering`]), and AIR's fork
+//!   points by `messageId` alone, from 1.6.0 ([`message_cut`]).
 //!
 //! Parsing is lenient: unknown strings and missing optional fields degrade
 //! to `None` (or [`AuthKind::Other`]) instead of failing.
@@ -51,11 +52,28 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::acp;
+use crate::{acp, news::Version};
 
 /// `value[key]` as an owned string; `None` when absent or not a string.
 fn text(value: &Value, key: &str) -> Option<String> {
 	value.get(key)?.as_str().map(str::to_owned)
+}
+
+/// The first Antigravity release trusted to cut `session/fork` at a message.
+/// 1.5.28 introduced it, but until 1.6.0 it could fail on a session configured
+/// before its first prompt, as a saved model does.
+const ANTIGRAVITY_CUT: (u64, u64, u64) = (1, 6, 0);
+
+/// Whether the agent's `session/fork` takes a fork point ([`fork_meta`])
+/// without its launch saying so.
+///
+/// Antigravity advertises only the plain fork, so its version decides.
+pub fn message_cut(init: &acp::InitializeResponse) -> bool {
+	init.agent_info.as_ref().is_some_and(|info| {
+		info.name == ANTIGRAVITY
+			&& Version::parse(&info.version)
+				.is_some_and(|v| (v.major, v.minor, v.patch) >= ANTIGRAVITY_CUT)
+	})
 }
 
 /// `_session/steering` (request).
@@ -778,8 +796,9 @@ pub fn fingerprint(text: &str) -> String {
 /// Its shape is `{jetbrains: {air: {fork: {version: 1, messageId,
 /// messageFingerprint?, messageOccurrence?}}}}`. The adapters fork up to and
 /// including message `message_id` (Claude's API message id or uuid, Codex's
-/// item id); `fingerprint` ([`fingerprint`]) and the 1-based `occurrence` among
-/// the messages with that fingerprint find it when the id is not known.
+/// item id, Antigravity's `step-<n>`); `fingerprint` ([`fingerprint`]) and the
+/// 1-based `occurrence` among the messages with that fingerprint find it when
+/// Claude's or Codex's adapter doesn't know the id.
 pub fn fork_meta(
 	message_id: &str,
 	fingerprint: Option<&str>,
@@ -883,6 +902,27 @@ mod tests {
 				"_meta": { "steering": { "idleBehavior": "promptRequired" } },
 			})
 		);
+	}
+
+	#[test]
+	fn antigravity_cuts_at_a_message_from_1_6_0() {
+		let cuts = |info: Value| {
+			let mut init = json!({ "protocolVersion": 1 });
+			if !info.is_null() {
+				init["agentInfo"] = info;
+			}
+			message_cut(&serde_json::from_value(init).unwrap())
+		};
+		for (name, version, cut) in [
+			(ANTIGRAVITY, "1.5.32", false),
+			(ANTIGRAVITY, "1.6.0", true),
+			(ANTIGRAVITY, "1.10.0", true),
+			(ANTIGRAVITY, "", false),
+			("claude-agent-acp", "1.6.1", false),
+		] {
+			assert_eq!(cuts(json!({ "name": name, "version": version })), cut, "{name} {version}");
+		}
+		assert!(!cuts(Value::Null));
 	}
 
 	#[test]

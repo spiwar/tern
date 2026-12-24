@@ -16,7 +16,8 @@
 //! chain [`crate::thoughts`] draws as one thought), and a single-job wait
 //! on the job the call right before it launched: its line would read the
 //! call's intent again, so it shows only when the step is opened
-//! ([`Step::take_wait`]). Pictures from tool
+//! ([`Step::take_wait`]). The calls omp packs in one column ([`COMPACT`])
+//! are a step each. Pictures from tool
 //! results and read galleries show together under the head ([`Shots`]).
 //! A toast shows over the view,
 //! not in it (omp's status lines, such as a service tier change): the fold
@@ -148,6 +149,7 @@ use std::{
 	cmp::Reverse,
 	hash::{Hash, Hasher},
 	rc::Rc,
+	sync::Arc,
 };
 
 use stencil_hash::{HashMap, HashSet};
@@ -177,6 +179,10 @@ use crate::{
 	view::{self, Cx, State},
 	work_changes::{self, Changes},
 };
+
+/// The role of the column omp packs the calls it draws as one row each in
+/// (`display.toolActivity: concise`).
+const COMPACT: &str = "omp.compact";
 
 /// Steps a run shows above its last before the head holds the rest.
 const RECENT: usize = 4;
@@ -1688,6 +1694,12 @@ pub fn sync(cx: &mut Cx<'_>, region: NodeId, changed: &[String], unfolded: bool)
 					}
 				}
 			}
+			let packed = doc.get(id).and_then(|n| packed(doc, n));
+			for block in packed.into_iter().flatten() {
+				if let Some(key) = transcript.fold_index.by_block.get(&**block) {
+					include(key);
+				}
+			}
 		}
 		for (key, head) in &transcript.folds {
 			if head.moving || !head.pending.is_empty() {
@@ -3023,7 +3035,12 @@ fn runs(
 		}
 		from += 1;
 	}
-	for (i, id) in ids.iter().enumerate().skip(from) {
+	let blocks = ids.iter().enumerate().skip(from).flat_map(|(i, id)| {
+		let packed = doc.get(id).and_then(|n| packed(doc, n));
+		let blocks = packed.unwrap_or_else(|| std::slice::from_ref(id));
+		blocks.iter().map(move |id| (i, id))
+	});
+	for (i, id) in blocks {
 		let node = doc.get(id);
 		// A toast shows over the transcript, not in the run.
 		if node.is_some_and(|n| n.kind() == Kind::Toast) {
@@ -3129,6 +3146,19 @@ fn runs(
 	}
 	close(doc, &mut out, &mut cur, false, None, archived);
 	(out, state.waiting)
+}
+
+/// The blocks omp packed in one gapless column ([`COMPACT`]), if `node` is
+/// one and holds nothing but calls and what they carry: each is a block of
+/// the run as if it sat in `main`. No run ends in such a column, so no scan
+/// resumes inside one.
+fn packed<'d>(doc: &Document, node: &'d Node) -> Option<&'d [Arc<str>]> {
+	let work =
+		|n: &Node| n.kind() == Kind::Tool || n.kind() == Kind::Card && part::omp_tool(n).is_some();
+	(Props(node.props()).str("role") == Some(COMPACT)
+		&& !node.children().is_empty()
+		&& doc.children(node).all(|n| work(n) || carried(doc, n)))
+	.then(|| node.children())
 }
 
 /// Whether `node` answers: a reply holding more than thoughts and what its
@@ -3597,7 +3627,8 @@ fn call(doc: &Document, node: &Node, title: Option<&str>) -> Work {
 		access: p.str("access").and_then(Access::parse),
 		stat: Stat::of(doc, node),
 		expired: p.flag("expired"),
-		body: doc.children(node).next().is_some(),
+		// omp sends the body of a call it draws as one row only once it opens.
+		body: doc.children(node).next().is_some() || p.flag("collapsible") && p.flag("collapsed"),
 	};
 	Work::Call(call, p.num("took"))
 }

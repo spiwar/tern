@@ -297,13 +297,29 @@
 					font-size: var(--tp-text, 15px);
 				}
 			}
-			/* this device's key: the label on one line, the key cut short after it */
+			/* Give the key the full width below its label and Copy. */
 			.tn-hd-dev {
+				display: grid;
+				grid-template-columns: minmax(0, 1fr) auto;
+				align-items: center;
+				column-gap: 8px;
 				margin: 16px 4px 0;
+				font: var(--tp-meta, 13px) / 18px var(--sans);
 				.tn-hd-l {
-					width: auto;
-					white-space: nowrap;
-					font: var(--tp-meta, 13px) / 18px var(--sans);
+					color: var(--t3);
+				}
+				.tn-hd-key {
+					grid-row: 2;
+					grid-column: 1 / -1;
+					min-width: 0;
+					white-space: normal;
+					overflow-wrap: anywhere;
+					color: var(--t2);
+				}
+				> .btn {
+					grid-row: 1;
+					grid-column: 2;
+					min-height: var(--tp-row, 44px);
 				}
 			}
 			.tn-hs-hint {

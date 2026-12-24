@@ -293,6 +293,11 @@ fn read_body(tool: &Tool, file: &ReadFile) -> Vec<Node<Msg>> {
 		},
 		_ => {},
 	}
+	if input(tool, "Path").is_some()
+		&& let Some(text) = output_text(tool).filter(|text| without_lines(text))
+	{
+		return vec![note_text(text)];
+	}
 	let Some(text) = read_text(tool) else {
 		return Vec::new();
 	};
@@ -301,7 +306,7 @@ fn read_body(tool: &Tool, file: &ReadFile) -> Vec<Node<Msg>> {
 	}
 	let mut out = if file.markdown() {
 		vec![ui::md(text.text.as_str()).key("md").into()]
-	} else {
+	} else if let Some(start) = text.start {
 		let numbered: Vec<NumLine<'_>> = text
 			.text
 			.split('\n')
@@ -312,13 +317,22 @@ fn read_body(tool: &Tool, file: &ReadFile) -> Vec<Node<Msg>> {
 						.numbers
 						.as_ref()
 						.and_then(|n| n.get(i).copied())
-						.unwrap_or(text.start + i as u64),
+						.unwrap_or(start + i as u64),
 				),
 				text: line,
 				mark: false,
 			})
 			.collect();
 		numbered_code(&numbered, file.lang()).into_iter().collect()
+	} else {
+		let code = ui::code(text.text.as_str()).key("code");
+		vec![
+			match file.lang() {
+				Some(lang) => code.lang(lang),
+				None => code,
+			}
+			.into(),
+		]
 	};
 	out.extend(text.notice.map(notice_text));
 	out
@@ -326,8 +340,8 @@ fn read_body(tool: &Tool, file: &ReadFile) -> Vec<Node<Msg>> {
 
 /// A read's text and where its lines start.
 struct ReadText {
-	/// The first line's number.
-	start:   u64,
+	/// The first line's number, when the agent says or implies it.
+	start:   Option<u64>,
 	/// Each line's number, when the agent numbered them.
 	numbers: Option<Vec<u64>>,
 	/// The lines.
@@ -336,12 +350,62 @@ struct ReadText {
 	notice:  Option<String>,
 }
 
+/// Whether `text` is what Antigravity's `read_file` says of a file it has no
+/// lines of: an empty one, or media the model sees (`Showing 0–5000 ms.` above
+/// a video's).
+fn without_lines(text: &str) -> bool {
+	let media = |line: &str| line.starts_with("Showing binary file of type ");
+	match text.split_once('\n') {
+		Some((span, line)) => span.contains(" ms") && media(line),
+		None => text == "File is empty" || media(text),
+	}
+}
+
+/// The lines Antigravity's `read_file` returned, from the head above them.
+struct ShownLines<'a> {
+	/// The first line's number, unless they are a later part of a cut read.
+	first:  Option<u64>,
+	/// Whether they are the whole file.
+	whole:  bool,
+	/// Whether they are only a part of the lines asked for.
+	cut:    bool,
+	/// The head as a notice.
+	notice: &'a str,
+}
+
+impl<'a> ShownLines<'a> {
+	/// `head` as `Showing lines 2-4 of 5`, or, at agy's size limit, `Partial
+	/// read (lines 1-228 of 228). Showing bytes 0-46080 of 46359 in this line
+	/// range, truncated at the 46080-byte limit. To read the rest …`.
+	fn of(head: &'a str) -> Option<Self> {
+		let (span, bytes) = if let Some(span) = head.strip_prefix("Showing lines ") {
+			(span, None)
+		} else {
+			let part = head.strip_prefix("Partial read (lines ")?;
+			let (span, bytes) = part.split_once("). Showing bytes ")?;
+			(span, Some(bytes))
+		};
+		let (lines, total) = span.split_once(" of ")?;
+		let (first, last) = lines.split_once('-')?;
+		let number = |n: &str| n.parse::<u64>().ok();
+		let (first, last, total) = (number(first)?, number(last)?, number(total)?);
+		Some(Self {
+			first:  bytes
+				.is_none_or(|bytes| bytes.starts_with("0-"))
+				.then_some(first),
+			whole:  first == 1 && last == total,
+			cut:    bytes.is_some(),
+			notice: head.split(" To read the rest ").next().unwrap_or(head),
+		})
+	}
+}
+
 /// The text a read returned: Claude's `FileReadOutput` (`file.content` from
 /// `file.startLine`), else the content's text (Claude's fenced `N\t` lines
-/// and Antigravity's `N: ` lines under `Showing lines a-b of n` keep their
-/// numbers; Codex's plain output counts from the `offset` or 1), else a
-/// string `rawOutput` without its `<system-reminder>`s. Antigravity's head
-/// is a notice when it read part of the file unasked.
+/// keep their numbers, Antigravity's count from its head ([`ShownLines`]),
+/// Codex's plain output from the `offset` or 1), else a string `rawOutput`
+/// without its `<system-reminder>`s. Antigravity's head is a notice when it
+/// read part of the file unasked or less than was asked for.
 fn read_text(tool: &Tool) -> Option<ReadText> {
 	if let Some(response) = tool_response(tool)
 		&& response.get("type").and_then(Value::as_str) == Some("text")
@@ -358,7 +422,7 @@ fn read_text(tool: &Tool) -> Option<ReadText> {
 			)
 		});
 		return Some(ReadText {
-			start: file.get("startLine").and_then(Value::as_u64).unwrap_or(1),
+			start: Some(file.get("startLine").and_then(Value::as_u64).unwrap_or(1)),
 			numbers: None,
 			text: content
 				.strip_suffix('\n')
@@ -385,21 +449,24 @@ fn read_text(tool: &Tool) -> Option<ReadText> {
 		notice = Some(last.trim_matches(['[', ']']).to_owned());
 		body = head;
 	}
-	if let Some((head, rest)) = body.split_once('\n')
-		&& let Some(span) = head.strip_prefix("Showing lines ")
-		&& let Some(lines) =
-			numbered_lines(rest, |r| r.strip_prefix(": ").or_else(|| (r == ":").then_some("")))
+	let (head, rest) = body.split_once('\n').unwrap_or((body, ""));
+	if input(tool, "Path").is_some()
+		&& let Some(shown) = ShownLines::of(head)
 	{
-		let whole = span
-			.split_once(" of ")
-			.is_some_and(|(shown, total)| shown.strip_prefix("1-") == Some(total));
 		let asked = ["StartLine", "EndLine"]
 			.into_iter()
 			.any(|key| input_value(tool, key).is_some());
-		if !whole && !asked {
-			notice = Some(head.to_owned());
+		if shown.cut || !shown.whole && !asked {
+			notice = Some(shown.notice.to_owned());
 		}
-		return Some(numbered(lines, notice));
+		// Older versions of agy number them (`2: code`).
+		let lines =
+			numbered_lines(rest, |r| r.strip_prefix(": ").or_else(|| (r == ":").then_some("")))
+				.filter(|lines| Some(lines[0].0) == shown.first);
+		return Some(match lines {
+			Some(lines) => numbered(lines, notice),
+			None => ReadText { start: shown.first, numbers: None, text: rest.to_owned(), notice },
+		});
 	}
 	if let Some(lines) =
 		numbered_lines(body, |r| r.strip_prefix('\t').or_else(|| r.strip_prefix('→')))
@@ -407,7 +474,7 @@ fn read_text(tool: &Tool) -> Option<ReadText> {
 		return Some(numbered(lines, notice));
 	}
 	Some(ReadText {
-		start: input_u64(tool, "offset").unwrap_or(1),
+		start: Some(input_u64(tool, "offset").unwrap_or(1)),
 		numbers: None,
 		text: body.to_owned(),
 		notice,
@@ -416,12 +483,12 @@ fn read_text(tool: &Tool) -> Option<ReadText> {
 
 /// The [`ReadText`] of numbered `lines`.
 fn numbered(lines: Vec<(u64, &str)>, notice: Option<String>) -> ReadText {
-	let start = lines.first().map_or(1, |(n, _)| *n);
+	let start = lines.first().map(|(n, _)| *n);
 	let (numbers, text): (Vec<u64>, Vec<&str>) = lines.into_iter().unzip();
 	ReadText { start, numbers: Some(numbers), text: text.join("\n"), notice }
 }
 
-/// Numbered lines (`cat -n`'s `     1\tcode`, Claude's `1→code`,
+/// Numbered lines (`cat -n`'s `     1\tcode`, Claude's `1→code`, older
 /// Antigravity's `1: code`) split into number and text, `sep` taking the
 /// separator off what follows a number; `None` unless every line is one.
 fn numbered_lines(text: &str, sep: fn(&str) -> Option<&str>) -> Option<Vec<(u64, &str)>> {
@@ -1449,6 +1516,78 @@ mod tests {
 				},
 			},
 			Case {
+				name:    "antigravity read of a range, agy 1.6.3: its lines without numbers",
+				key:     "call_RR",
+				updates: vec![
+					json!({"sessionUpdate":"tool_call","toolCallId":"call_RR","name":"read_file","status":"completed","kind":"read",
+						"title":"File src/main.rs","locations":[{"path":"/work/app/src/main.rs"}],
+						"rawInput":{"EndLine":4,"Path":"/work/app/src/main.rs","StartLine":2},
+						"rawOutput":"Showing lines 2-4 of 5\n    let a = 10;\n\n    let b = 20;",
+						"content":[{"type":"content","content":{"type":"text","text":"Showing lines 2-4 of 5\n    let a = 10;\n\n    let b = 20;"}}]}),
+				],
+				check:   |n| {
+					assert_eq!(p(n, "target"), "src/main.rs:2-4");
+					let code = all(n, "code");
+					assert_eq!(p(code[0], "start"), 2);
+					assert_eq!(p(code[0], "text"), "    let a = 10;\n\n    let b = 20;");
+					assert!(
+						all(n, "text")
+							.iter()
+							.all(|t| p(t, "role") != "omp.tool.notice")
+					);
+				},
+			},
+			Case {
+				name:    "antigravity read of a range past its size limit: a notice",
+				key:     "call_RP",
+				updates: vec![
+					json!({"sessionUpdate":"tool_call","toolCallId":"call_RP","name":"read_file","status":"completed","kind":"read",
+						"title":"File big.log","locations":[{"path":"/work/app/big.log"}],
+						"rawInput":{"EndLine":800,"Path":"/work/app/big.log","StartLine":7},
+						"rawOutput":"Partial read (lines 7-800 of 1036). Showing bytes 0-46080 of 46633 in this line range, truncated at the 46080-byte limit. To read the rest of this line range, call this tool again with the same StartLine and EndLine and ByteOffset=46080.\nseven\neig",
+						"content":[{"type":"content","content":{"type":"text","text":"Partial read (lines 7-800 of 1036). Showing bytes 0-46080 of 46633 in this line range, truncated at the 46080-byte limit. To read the rest of this line range, call this tool again with the same StartLine and EndLine and ByteOffset=46080.\nseven\neig"}}]}),
+				],
+				check:   |n| {
+					let code = all(n, "code");
+					assert_eq!(
+						(p(code[0], "start"), p(code[0], "text")),
+						(&json!(7), &json!("seven\neig"))
+					);
+					let notices: Vec<&Value> = all(n, "text")
+						.into_iter()
+						.filter(|t| p(t, "role") == "omp.tool.notice")
+						.map(|t| &p(t, "spans")[0]["t"])
+						.collect();
+					assert_eq!(notices, ["Partial read (lines 7-800 of 1036). Showing bytes 0-46080 \
+					                      of 46633 in this line range, truncated at the 46080-byte \
+					                      limit."]);
+				},
+			},
+			Case {
+				name:    "antigravity later part of a cut read: lines without numbers, a notice",
+				key:     "call_RN",
+				updates: vec![
+					json!({"sessionUpdate":"tool_call","toolCallId":"call_RN","name":"read_file","status":"completed","kind":"read",
+						"title":"File big.py","locations":[{"path":"/work/app/big.py"}],
+						"rawInput":{"ByteOffset":46080,"EndLine":800,"Path":"/work/app/big.py","StartLine":7},
+						"rawOutput":"Partial read (lines 7-800 of 1036). Showing bytes 46080-46633 of 46633 in this line range.\nht\nnine",
+						"content":[{"type":"content","content":{"type":"text","text":"Partial read (lines 7-800 of 1036). Showing bytes 46080-46633 of 46633 in this line range.\nht\nnine"}}]}),
+				],
+				check:   |n| {
+					let code = all(n, "code");
+					assert_eq!(p(code[0], "text"), "ht\nnine");
+					assert_eq!(p(code[0], "lang"), "python");
+					assert!(code[0].props().get("numbers").is_none());
+					let notices: Vec<&Value> = all(n, "text")
+						.into_iter()
+						.filter(|t| p(t, "role") == "omp.tool.notice")
+						.map(|t| &p(t, "spans")[0]["t"])
+						.collect();
+					assert_eq!(notices, ["Partial read (lines 7-800 of 1036). Showing bytes \
+					                      46080-46633 of 46633 in this line range."]);
+				},
+			},
+			Case {
 				name:    "antigravity read cut short unasked: a notice",
 				key:     "call_RL",
 				updates: vec![
@@ -1504,6 +1643,29 @@ mod tests {
 			let n = tool(&nodes, case.key);
 			eprintln!("case: {}", case.name);
 			(case.check)(n);
+		}
+	}
+
+	#[test]
+	fn antigravity_reads_without_lines_say_so_in_a_note() {
+		for said in [
+			"File is empty",
+			"Showing binary file of type image/png (MediaResolution=high)",
+			"Showing 0–5000 ms.\nShowing binary file of type video/mp4 (EndTime=5000, FPS=12)",
+		] {
+			let mut t = live();
+			apply(&mut t, &[json!({"sessionUpdate":"tool_call","toolCallId":"call_RB",
+				"name":"read_file","status":"completed","kind":"read","title":"File shot.png",
+				"rawInput":{"Path":"/work/app/shot.png"},"rawOutput":said,
+				"content":[{"type":"content","content":{"type":"text","text":said}}]})]);
+			end(&mut t);
+			let nodes = render(&t);
+			let n = tool(&nodes, "call_RB");
+			assert!(all(n, "code").is_empty(), "{said}");
+			let [note] = n.child_nodes() else {
+				panic!("{said}: {n:?}")
+			};
+			assert_eq!(p(note, "spans"), &json!([{"t": said, "s": "muted"}]));
 		}
 	}
 

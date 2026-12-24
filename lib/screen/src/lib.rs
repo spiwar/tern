@@ -84,6 +84,8 @@ mod mac;
 #[cfg(any(windows, test))]
 mod win;
 
+#[cfg(target_os = "linux")]
+pub use linux::hold_restores;
 pub use mirror::{Mirror, Region};
 #[cfg(desktop)]
 pub use server::Server;

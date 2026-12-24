@@ -20,6 +20,7 @@
 use std::time::Duration;
 
 use stencil_term::status::State;
+use tern_surface::text::is_icon;
 use web_time::Instant;
 
 use crate::session::{Alert, Session, Tab, duration};
@@ -146,9 +147,31 @@ pub fn line(alert: Alert, label: &str, detail: &str) -> (String, bool) {
 pub fn notice_body(alert: Alert, label: &str, detail: &str) -> String {
 	let said = phrase(alert);
 	match line(alert, label, detail) {
-		(line, _) if line != said => format!("{said}: {line}"),
+		(line, _) if line != said && !line.chars().all(|c| is_icon(c) || c == ' ') => {
+			without_icons(format!("{said}: {line}"))
+		},
 		_ => said,
 	}
+}
+
+/// `text` as a notification shows it: without Nerd Fonts icons, which the
+/// system's font draws as boxes, and the space each leaves over. Emoji stay,
+/// and so does text that is nothing but icons.
+pub fn without_icons(mut text: String) -> String {
+	if text.chars().all(|c| is_icon(c) || c == ' ') {
+		return text;
+	}
+	let (mut after_icon, mut after_space) = (false, true);
+	text.retain(|c| {
+		let left_over = after_icon && after_space && c == ' ';
+		after_icon = is_icon(c);
+		let keep = !after_icon && !left_over;
+		if keep {
+			after_space = c.is_whitespace();
+		}
+		keep
+	});
+	text
 }
 
 /// What kind of thing happened, without its payload (entries coalesce per
@@ -190,6 +213,8 @@ impl Kind {
 pub struct Entry {
 	/// Order of arrival (higher is newer; unique).
 	pub seq:    u64,
+	/// The `seq` it first arrived with, which its repeats keep.
+	pub first:  u64,
 	/// The pane it happened in.
 	pub pane:   u64,
 	/// What happened.
@@ -268,16 +293,19 @@ impl Inbox {
 	/// replaces its entry (counting it) and moves it to the top.
 	fn push(&mut self, pane: u64, alert: Alert, kind: Kind, detail: String) {
 		let at = self.clock.then(Instant::now);
-		let count = self
+		let seq = self.next;
+		self.next += 1;
+		let (first, count) = self
 			.entries
 			.iter()
 			.position(|e| e.pane == pane && e.kind == kind)
-			.map_or(1, |i| self.entries.remove(i).count.saturating_add(1));
-		let seq = self.next;
-		self.next += 1;
+			.map_or((seq, 1), |i| {
+				let e = self.entries.remove(i);
+				(e.first, e.count.saturating_add(1))
+			});
 		self
 			.entries
-			.insert(0, Entry { seq, pane, alert, kind, detail, count, at });
+			.insert(0, Entry { seq, first, pane, alert, kind, detail, count, at });
 	}
 
 	/// Refreshes a program status message without counting it as another
@@ -591,6 +619,16 @@ mod tests {
 		let order: Vec<u64> = inbox.entries().iter().map(|e| e.seq).collect();
 		assert!(order.is_sorted_by(|a, b| a > b), "{order:?}");
 		assert_eq!(inbox.latest(1), Some(Alert::Bell));
+	}
+
+	#[test]
+	fn a_notification_leaves_out_nerd_fonts_icons_and_keeps_emoji() {
+		let shown = |text: &str| without_icons(String::from(text));
+		assert_eq!(shown("\u{f0e7} BUN: Fix CPU"), "BUN: Fix CPU");
+		assert_eq!(shown("🗄️ Z3: Fix \u{e0a0}\u{f1b2e} main"), "🗄️ Z3: Fix main");
+		assert_eq!(shown("Deploy?\n  \u{f0e7} src/\u{e7a8}main.rs"), "Deploy?\n  src/main.rs");
+		assert_eq!(shown("git\u{e0a0} status"), "git status");
+		assert_eq!(shown("\u{f0e7}"), "\u{f0e7}", "nothing else names it");
 	}
 
 	/// A session whose shells never start (no wake).

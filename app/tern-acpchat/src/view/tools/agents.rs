@@ -1680,6 +1680,57 @@ mod tests {
 	}
 
 	#[test]
+	fn antigravity_subagent_calls_awaiting_approval_stay_out_of_the_main_chat() {
+		const CHILD: &str = "3b3f949c-742c-4ba1-92fc-0f589485e94a";
+		const UNKNOWN: &str = "f8c1212e-8784-402f-8c84-e108523b26f3";
+		// agy 1.6.3 sends a subagent's call on the main session once it needs
+		// approval, under the subagent's conversation id.
+		let command = |child: &str, update: &str, status: &str| {
+			json!({"sessionUpdate":update,"toolCallId":format!("{child}:call_RC"),"name":"run_command",
+				"title":"echo sub-ok; exit 3","kind":"execute","status":status,
+				"rawInput":{"CommandLine":"echo sub-ok; exit 3","WaitMsBeforeAsync":5000,
+					"toolSummary":"Run echo and exit 3"}})
+		};
+		let rows = |t: &Transcript| -> Vec<String> {
+			render(t)
+				.iter()
+				.flat_map(|n| all(n, "tool"))
+				.filter_map(|n| s(n, "key").map(str::to_owned))
+				.collect()
+		};
+		let mut t = live();
+		apply(&mut t, &[
+			json!({"sessionUpdate":"tool_call","toolCallId":"call_IS","name":"invoke_subagent",
+				"title":"Run invoke_subagent","kind":"other","status":"completed",
+				"rawInput":{"Prompt":"Run it.","Role":"Exit checker","TypeName":"self"}}),
+		]);
+		assert!(t.agy_launch("call_IS").is_some());
+		t.observe(
+			"parent",
+			crate::agy::Update {
+				call:    "call_IS".into(),
+				session: CHILD.into(),
+				status:  crate::model::ToolStatus::Running,
+				steps:   Vec::new(),
+			},
+			1_100,
+		);
+		let launch = rows(&t);
+		apply(&mut t, &[command(CHILD, "tool_call", "pending")]);
+		assert_eq!(rows(&t), launch);
+		let nodes = render(&t);
+		assert_eq!(agents(tool(&nodes, "call_IS"))[0].props()["tool"]["name"], "bash");
+		apply(&mut t, &[
+			command(CHILD, "tool_call_update", "in_progress"),
+			command(CHILD, "tool_call_update", "completed"),
+		]);
+		assert_eq!(rows(&t), launch);
+		// A conversation the tray doesn't know has no card to go under.
+		apply(&mut t, &[command(UNKNOWN, "tool_call", "pending")]);
+		assert_eq!(rows(&t).len(), launch.len() + 1);
+	}
+
+	#[test]
 	fn antigravity_rows_drawn_before_the_tray_finds_a_subagent_take_its_name() {
 		const CHILD: &str = "01c47052-81cc-4bdc-ba2d-fc48a1e0a269";
 		let call = |id: &str, name: &str, input: Value| {
@@ -1725,6 +1776,170 @@ mod tests {
 		);
 		let named = Some("Echoer".to_owned());
 		assert_eq!(targets(&render_in(&mut main, &t)), [named.clone(), named]);
+	}
+
+	/// The transcript of an agy subagent whose log holds `records`, as its
+	/// card opens it.
+	fn agy_child(records: &[Value]) -> Node<Msg> {
+		let mut t = live();
+		apply(&mut t, &[
+			json!({"sessionUpdate":"tool_call","toolCallId":"call_IS","name":"invoke_subagent",
+			"title":"Run invoke_subagent","kind":"other","status":"completed",
+			"rawInput":{"Prompt":"Check it.","Role":"Exit checker","TypeName":"self"}}),
+		]);
+		assert!(t.agy_launch("call_IS").is_some());
+		let steps = records
+			.iter()
+			.map(|record| serde_json::from_value(record.clone()).expect("log record"))
+			.collect();
+		let update = crate::agy::Update {
+			call: "call_IS".into(),
+			session: "child".into(),
+			status: crate::model::ToolStatus::Running,
+			steps,
+		};
+		t.observe("parent", update, 1_100);
+		let lookup = |_: &str| None;
+		let cx = crate::view::Context {
+			cwd:      std::path::Path::new(CWD),
+			now:      1_100,
+			terminal: &lookup,
+			name:     "Antigravity",
+			version:  "",
+			logo:     None,
+		};
+		let child = t.observed().next().expect("the subagent");
+		Main::child(child).child_nodes(child, &cx)
+	}
+
+	#[test]
+	fn antigravity_subagent_commands_read_like_the_main_chats() {
+		// agy 1.6.3's result of one command, sent over ACP and logged.
+		const RESULT: &str = "Command exited with code 3.\n\nThere were sandbox errors that may or \
+		                      may not be related to the failure. If you think the failure is \
+		                      because of running in the sandbox, you can run the command again with \
+		                      `BypassSandbox` set to true to request explicit user \
+		                      permission.\n\nCommand output:\nsub-ok\r\n";
+		let input = json!({"CommandLine":"echo sub-ok; exit 3","WaitMsBeforeAsync":5000,
+			"toolSummary":"Run echo and exit 3"});
+		let mut t = live();
+		apply(&mut t, &[
+			json!({"sessionUpdate":"tool_call","toolCallId":"call_RC","name":"run_command",
+				"title":"echo sub-ok; exit 3","kind":"execute","status":"in_progress","rawInput":input}),
+			json!({"sessionUpdate":"tool_call_update","toolCallId":"call_RC","name":"run_command",
+				"title":"echo sub-ok; exit 3","kind":"execute","status":"completed","rawInput":input,
+				"rawOutput":{"output":RESULT,"exit_code":3}}),
+		]);
+		let main = render(&t);
+		let child = agy_child(&[
+			json!({"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",
+				"created_at":"2026-12-23T22:23:08Z","tool_calls":[{"name":"run_command","args":{
+					"CommandLine":"\"echo sub-ok; exit 3\"","WaitMsBeforeAsync":"5000",
+					"toolSummary":"\"Run echo and exit 3\""}}]}),
+			json!({"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","exit_code":3,
+				"created_at":"2026-12-23T22:23:09Z","content":format!("Created At: \
+				2026-12-23T15:23:09-07:00\nCompleted At: 2026-12-23T15:23:16-07:00\n{RESULT}")}),
+		]);
+		let facts = |n: &Node<Msg>| {
+			let state = with_role(n, "omp.run.state")[0];
+			(
+				["status", "exit", "command", "target"].map(|key| n.props().get(key).cloned()),
+				s(all(n, "ansi")[0], "text").map(str::to_owned),
+				state.props()["spans"][0]["t"].clone(),
+			)
+		};
+		let logged = tool(child.child_nodes(), "agy:2");
+		assert_eq!(facts(logged), facts(tool(&main, "call_RC")));
+		assert_eq!(s(all(logged, "ansi")[0], "text"), Some("sub-ok"));
+		assert_eq!(
+			(logged.props()["exit"].as_i64(), logged.props()["took"].as_i64()),
+			(Some(3), Some(7_000))
+		);
+	}
+
+	#[test]
+	fn antigravity_subagent_background_commands_show_their_log_then_their_result() {
+		let task = "child/task-2";
+		let launch = json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE",
+			"created_at":"2026-12-21T08:05:15Z","tool_calls":[{"name":"run_command","args":{
+				"CommandLine":"\"cargo test\"","WaitMsBeforeAsync":"500"}}]});
+		let running = json!({"step_index":2,"type":"GENERIC","status":"RUNNING",
+			"created_at":"2026-12-21T08:05:16Z","content":format!("Created At: \
+			2026-12-21T00:05:16-08:00\nTool is running as a background task with task id: {task}\n\
+			Task Description: cargo test\nTask logs are available at: file:///tmp/task-2.log\n\
+			Log output:\ncompiling\r\n\nYOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS: A) either \
+			proceed to other relevant work (if any) or, B) simply update the user")});
+		let ended = |outcome: &str, result: &str| {
+			json!({"step_index":5,"type":"SYSTEM_MESSAGE","status":"DONE",
+				"created_at":"2026-12-21T08:05:50Z","content":format!("<SYSTEM_MESSAGE>\n[Message] \
+				timestamp=2026-12-21T08:05:46Z sender={task} priority=MESSAGE_PRIORITY_HIGH \
+				content=Task id \"{task}\" {outcome} with result:\n{result}\n\
+				Log: file:///tmp/task-2.log\n</SYSTEM_MESSAGE>")})
+		};
+		let card = |records: &[Value]| {
+			let root = agy_child(records);
+			let n = tool(root.child_nodes(), "agy:2");
+			let output = all(n, "ansi")
+				.first()
+				.and_then(|a| s(a, "text"))
+				.map(str::to_owned);
+			(
+				s(n, "status").map(str::to_owned),
+				output,
+				n.props().get("exit").cloned(),
+				n.props().get("took").cloned(),
+			)
+		};
+		let text = |s: &str| Some(s.to_owned());
+		assert_eq!(
+			card(&[launch.clone(), running.clone()]),
+			(text("running"), text("compiling"), None, None)
+		);
+		let done =
+			ended("finished", "Duration: 19s\nCommand exited with code 0.\n\nCommand output:\nok\r\n");
+		assert_eq!(
+			card(&[launch.clone(), running.clone(), done]),
+			(text("done"), text("ok"), None, Some(json!(19_000)))
+		);
+		let failed = ended(
+			"finished",
+			"Duration: 1m5s\nCommand exited with code 101.\n\nCommand output:\nfailed\r\n",
+		);
+		assert_eq!(
+			card(&[launch.clone(), running.clone(), failed]),
+			(text("error"), text("failed"), Some(json!(101)), Some(json!(65_000)))
+		);
+		// agy gives a cancelled task no duration: until it told the child.
+		let cancelled = ended("was canceled", "Tool execution was canceled");
+		assert_eq!(
+			card(&[launch, running, cancelled]),
+			(text("cancelled"), text("Tool execution was canceled"), None, Some(json!(30_000)))
+		);
+	}
+
+	#[test]
+	fn antigravity_subagent_failures_say_their_error_once() {
+		let root = agy_child(&[
+			json!({"step_index":18,"type":"PLANNER_RESPONSE","status":"DONE",
+				"created_at":"2026-12-21T02:49:34Z","tool_calls":[
+					{"name":"read_file","args":{"Path":"\"/work/app/gone.rs\""}},
+					{"name":"run_command","args":{"CommandLine":"\"sleep 25\""}}]}),
+			json!({"step_index":19,"type":"GENERIC","status":"ERROR","error":"file does not exist",
+				"created_at":"2026-12-21T02:49:35Z","content":"Created At: 2026-12-20T18:49:35-08:00\n\
+				Completed At: 2026-12-20T18:49:49-08:00\nEncountered error in step execution: file does \
+				not exist"}),
+			json!({"step_index":20,"type":"GENERIC","status":"CANCELED",
+				"created_at":"2026-12-21T02:49:50Z","content":"Created At: 2026-12-20T18:49:50-08:00\n\
+				Completed At: 2026-12-20T18:50:08-08:00\nStep was canceled"}),
+		]);
+		let read = tool(root.child_nodes(), "agy:19");
+		assert_eq!((s(read, "status"), read.props()["took"].as_i64()), (Some("error"), Some(14_000)));
+		assert_eq!(
+			read.props()["meta"][0][0]["t"],
+			"— Encountered error in step execution: file does not exist"
+		);
+		assert!(read.child_nodes().is_empty(), "the head says it all");
+		assert_eq!(s(tool(root.child_nodes(), "agy:20"), "status"), Some("cancelled"));
 	}
 
 	#[test]

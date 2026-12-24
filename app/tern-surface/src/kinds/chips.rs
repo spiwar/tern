@@ -10,7 +10,7 @@
 //! (`.sf-kbd-tap`: Send's arrow for ⏎, else a chevron) and one without is
 //! hidden (`.sf-phone-hint`), as a touch screen has no keys to press.
 
-use stencil_icons::IconHandle;
+use stencil_icons::{IconHandle, IconSet, IconStyle};
 use stencil_kit::{Badge, Kbds, spoken_key};
 use stencil_term::{Kind, Node};
 use stencil_ui::{Document, NodeId, css::Property};
@@ -154,12 +154,21 @@ pub fn append_icon(ui: &mut Document, parent: NodeId, icon: Icon) -> NodeId {
 }
 
 /// Apply the surface slot's sizing after `IconHandle::show` (also during
-/// mount), where `.ico` tells a glyph from a viewBox-sized mark.
-fn fit_icon(ui: &mut Document, svg: NodeId) {
-	let logo = !ui.has_class(svg, "ico");
+/// mount): a mark off the 16-unit grid takes its viewBox size inline and no
+/// `.ico`, which no slot rule can size, so it spills over its neighbours.
+///
+/// A kit component mounts its own icon ([`stencil_kit::decorative_icon`]),
+/// so the kinds that hand one a logo adopt it here: every icon a slot holds
+/// is drawn at the slot's size, whatever mounted it. What the painter holds
+/// decides, not the classes, so fitting an already fitted icon changes
+/// nothing (a redraw must not churn the classes it settled on).
+pub(crate) fn fit_icon(ui: &mut Document, svg: NodeId) {
+	let logo = IconHandle { root: svg }.current(ui).is_some_and(|icon| {
+		icon.style() != IconStyle::Stroke && [icon.size().w, icon.size().h] != [16.0, 16.0]
+	});
 	ui.toggle_class(svg, "logo", logo);
+	ui.add_class(svg, "ico");
 	if logo {
-		ui.add_class(svg, "ico");
 		ui.style(svg).clear(Property::Width).clear(Property::Height);
 	}
 }

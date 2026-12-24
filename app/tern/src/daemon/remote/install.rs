@@ -2236,6 +2236,36 @@ mod tests {
 		assert!(text.contains("\nEnvironment=HTTPS_PROXY=http://u:p@proxy:3128\n"));
 	}
 
+	/// The values of `key` in `section` of the systemd unit `text`.
+	#[cfg(all(unix, not(target_os = "macos")))]
+	fn settings<'a>(text: &'a str, section: &str, key: &str) -> Vec<&'a str> {
+		text
+			.lines()
+			.skip_while(|l| *l != section)
+			.skip(1)
+			.take_while(|l| !l.starts_with('['))
+			.filter_map(|l| l.split_once('='))
+			.filter_map(|(k, value)| (k == key).then_some(value))
+			.collect()
+	}
+
+	#[cfg(all(unix, not(target_os = "macos")))]
+	#[test]
+	fn an_oom_kill_in_a_shell_stops_neither_installed_service() {
+		let system = system(&[], &[]);
+		let user = Service { user: Some((Path::new("/home/alice"), 501)), ..system };
+		for service in [system, user] {
+			let files = files(&service, Path::new("/"));
+			let unit = service_file(&files);
+			assert_eq!(
+				settings(&unit.text, "[Service]", "OOMPolicy"),
+				["continue"],
+				"{}",
+				unit.path.display()
+			);
+		}
+	}
+
 	#[cfg(unix)]
 	#[test]
 	fn state_directories_with_awkward_names_survive_the_service_file() {

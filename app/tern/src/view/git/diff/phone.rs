@@ -164,7 +164,7 @@ pub(super) fn sync_head(app: &mut Tern, id: u64, ctl: NodeId) {
 			if let Some((plus, minus)) = stat_parts
 				&& (plus.is_some() || minus.is_some())
 			{
-				<span class="ki-lines">
+				<span class="kd-w">
 					if let Some(a) = plus { <span class="a">{a}</span> }
 					if let Some(d) = minus { <span class="d">{d}</span> }
 				</span>

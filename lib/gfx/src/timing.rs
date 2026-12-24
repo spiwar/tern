@@ -28,51 +28,57 @@ use crate::{
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrameTimings {
 	/// Waiting for the next drawable (swapchain back-pressure).
-	pub acquire_ms:   f64,
+	pub acquire_ms:      f64,
 	/// Planning the frame (wall time) outside the fragment canvases: the
 	/// serial prepass (glyph rasterization, content hashes), then the root
 	/// canvas with its instance data upload.
-	pub plan_ms:      f64,
+	pub plan_ms:         f64,
 	/// Rendering the fragment canvases planned this frame (wall time): each
 	/// planned, uploaded and encoded, possibly on planning threads (which
 	/// finish a command buffer each).
-	pub fragments_ms: f64,
+	pub fragments_ms:    f64,
 	/// Recording the root canvas's passes and the drawable pass (wall time).
 	/// A frame shown ahead (Android, macOS) is submitted on the renderer's
 	/// courier thread, which this leaves out.
-	pub encode_ms:    f64,
+	pub encode_ms:       f64,
 	/// Submitting the frame's commands and presenting its drawable (includes
 	/// the Core Animation commit during live resize). For a frame shown
 	/// ahead, which the courier thread submits and presents: handing it
 	/// over, and what this thread waited since the last present for the
 	/// frame before to be shown (a GPU more than a frame behind).
-	pub present_ms:   f64,
+	pub present_ms:      f64,
 	/// Render passes encoded, including the final pass into the drawable.
-	pub passes:       u32,
+	pub passes:          u32,
+	/// Of [`Self::passes`], those of filters: the blurs of backdrops, layer
+	/// filters, filter graphs and generated textures.
+	pub filter_passes:   u32,
+	/// Of [`Self::passes`], those that gather what backdrops read and shade
+	/// glass. The rest draw content, composite layers or present.
+	pub backdrop_passes: u32,
 	/// Instanced draw calls encoded into the frame's passes (clears and the
 	/// blit to the drawable excluded).
-	pub draws:        u32,
+	pub draws:           u32,
 	/// Offscreen targets created (texture allocations) while planning.
-	pub created:      u32,
+	pub created:         u32,
 	/// Backdrop-filter results recomputed (the rest were reused).
-	pub backdrops:    u32,
+	pub backdrops:       u32,
 	/// This frame redrew the root canvas in full (resize, scale, caches reset,
 	/// ...).
-	pub full_redraw:  bool,
+	pub full_redraw:     bool,
 	/// Offscreen side renders (`render_to_texture` / `render_to_image`) since
 	/// the previous frame.
-	pub side_renders: u32,
+	pub side_renders:    u32,
 	/// Render targets those side renders created.
-	pub side_created: u32,
+	pub side_created:    u32,
 	/// Fragment canvases rendered this frame: planned again, or replaying
 	/// their last plan ([`Self::replayed`]).
-	pub canvases:     u32,
+	pub canvases:        u32,
 	/// Of [`Self::canvases`], those that replayed their last plan, patched
 	/// for what they composite or their slots, instead of planning again.
-	pub replayed:     u32,
+	pub replayed:        u32,
 	/// The window did not need a new drawable; the previous frame stays on
 	/// screen ([`Renderer::present`](crate::Renderer::present)).
-	pub unchanged:    bool,
+	pub unchanged:       bool,
 }
 
 /// Frames timed at once; a frame is skipped when every slot is busy.

@@ -150,7 +150,7 @@ fn history(client: &Client, pane: u64) -> Bytes {
 	let deadline = Instant::now() + Duration::from_secs(10);
 	loop {
 		if let Some(bytes) = client.updates().into_iter().find_map(|u| match u {
-			Update::History { pane: p, bytes } if p == pane => Some(bytes),
+			Update::History { pane: p, bytes, .. } if p == pane => Some(bytes),
 			_ => None,
 		}) {
 			return bytes;

@@ -1247,8 +1247,9 @@ impl Toplevel {
 		let Some(activation) = &wl.globals.activation else {
 			return;
 		};
-		// A notification's click carries its own token; one asked for now
-		// would name the window's last input, before it lost the focus.
+		// A notification's click or a launcher carries its own token; one
+		// asked for now would name the window's last input, before it lost
+		// the focus.
 		if let Some(token) = win.shared.activation_token.take() {
 			activation.activate(token, &self.surface);
 			return;

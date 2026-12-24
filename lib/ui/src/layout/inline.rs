@@ -1303,26 +1303,9 @@ impl InlineLayout {
 /// The geometry of each run of one span on `line`, ignoring its individual
 /// glyph and caret positions.
 fn line_segments(paragraph: &text::Paragraph, line: usize) -> impl Iterator<Item = Segment> + '_ {
-	let mut boxes = paragraph.logical_stop_boxes(line);
-	let mut next = boxes.next();
-	std::iter::from_fn(move || {
-		let (span, mut rect) = next?;
-		loop {
-			next = boxes.next();
-			match next {
-				Some((other_span, other)) if other_span == span => {
-					// A plain label starts at zero and grows to the right.
-					// Only the far edge can extend its content box.
-					if rect.x == 0.0 && other.x >= 0.0 && rect.y == other.y && rect.h == other.h {
-						rect.w = rect.w.max(other.right());
-					} else {
-						rect = rect.union(&other);
-					}
-				},
-				_ => return Some(Segment { span, rect }),
-			}
-		}
-	})
+	paragraph
+		.logical_span_boxes(line)
+		.map(|(span, rect)| Segment { span, rect })
 }
 
 /// A segment index as stored.

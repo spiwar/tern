@@ -17,7 +17,9 @@ use symphonia::core::{
 		registry::CodecRegistry,
 	},
 	errors::Error as SymphoniaError,
-	formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType},
+	formats::{
+		FormatOptions, FormatReader, SeekMode, SeekTo, TrackType, well_known::FORMAT_ID_ISOMP4,
+	},
 	meta::MetadataOptions,
 	units::{Time, TimeBase},
 };
@@ -422,9 +424,8 @@ impl AudioWorker {
 		if self.ended {
 			self.seek_internal(0.0, true);
 		}
-		if !self.playing {
+		if !self.playing && !self.ended {
 			self.playing = true;
-			self.ended = false;
 			self.apply_sink_gain();
 			self.sink.resume();
 			self.publish_state();
@@ -486,6 +487,16 @@ impl AudioWorker {
 		self.wake.wake();
 	}
 
+	fn reopen_stream(&mut self) -> Result<()> {
+		let opened = open_stream(&self.source, &self.codecs)?;
+		self.format = opened.format;
+		self.track_id = opened.track_id;
+		self.time_base = opened.time_base;
+		self.decoder = opened.decoder;
+		self.base_position_secs = 0.0;
+		Ok(())
+	}
+
 	/// Seeks the demuxer to `secs` seconds, resets the decoder and resampling
 	/// state, and optionally flushes the audio sink immediately.
 	fn seek_internal(&mut self, secs: f64, flush_sink: bool) {
@@ -494,6 +505,16 @@ impl AudioWorker {
 		} else {
 			secs.max(0.0)
 		};
+
+		// Symphonia 0.6.1 consumes the pending MP4 media atom at EOF. A seek
+		// still updates the sample index, but the next packet cannot be read.
+		let reopen = self.stream_eof && self.format.format_info().format == FORMAT_ID_ISOMP4;
+		if reopen && let Err(err) = self.reopen_stream() {
+			tracing::warn!(%err, "cannot reopen audio after end of stream");
+			self.ended = true;
+			self.pause_internal();
+			return;
+		}
 
 		if flush_sink {
 			self.sink.flush();
@@ -508,6 +529,9 @@ impl AudioWorker {
 		self.stream_eof = false;
 		self.ended = false;
 		self.skip_decoded_frames = 0;
+		if reopen && target == 0.0 {
+			return;
+		}
 
 		let time = Time::try_from_secs_f64(target).unwrap_or(Time::ZERO);
 		let seek_result = self
@@ -541,18 +565,18 @@ impl AudioWorker {
 			Err(err) => {
 				// Fall back to reopening the stream when rewinding to start on
 				// containers that do not support seeking.
-				if target <= 0.01
-					&& let Ok(opened) = open_stream(&self.source, &self.codecs)
-				{
-					self.format = opened.format;
-					self.track_id = opened.track_id;
-					self.time_base = opened.time_base;
-					self.decoder = opened.decoder;
-					self.base_position_secs = 0.0;
+				if target <= 0.01 && self.reopen_stream().is_ok() {
 					return;
 				}
 				tracing::debug!(%err, target, "audio seek failed");
 				self.base_position_secs = target;
+				// The reopened stream stands at its start, not at `target`:
+				// playing on from here would play the wrong part.
+				if reopen {
+					self.stream_eof = true;
+					self.ended = true;
+					self.pause_internal();
+				}
 			},
 		}
 	}

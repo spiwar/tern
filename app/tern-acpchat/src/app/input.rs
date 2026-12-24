@@ -13,7 +13,7 @@ use super::{
 	session::place_of,
 };
 use crate::{
-	Exit, ForkRequest,
+	Exit, ForkRequest, agy,
 	composer::KeyResult,
 	model::{CardAction, Tone},
 	msg::Msg,
@@ -24,7 +24,7 @@ use crate::{
 		auth::Method,
 		completion,
 		link::Link,
-		permission::{self, Permission},
+		permission::Permission,
 		picker,
 		plan::PlanSheet,
 	},
@@ -586,6 +586,19 @@ impl App {
 		}
 	}
 
+	/// The subagent that sent `request`, as the tray names it: the one whose
+	/// session it came on or, with Antigravity, whose conversation made the
+	/// call. The tray doesn't know every conversation: such a one goes by its
+	/// first 8 characters, as in Antigravity's messages.
+	fn asker(&self, request: &acp::RequestPermissionRequest) -> Option<String> {
+		let label = |id: &str| self.transcript.agent_label(id);
+		match agy::caller(&request.tool_call.tool_call_id.0).filter(|_| self.agy()) {
+			Some(child) => label(child).or_else(|| child.get(..8)),
+			None => label(&request.session_id.0),
+		}
+		.map(str::to_owned)
+	}
+
 	/// Opens the next agent request's sheet when none shows.
 	pub(super) fn show_waiting(&mut self) {
 		let Some(next) = self.requests.next_waiting(&self.overlays) else {
@@ -605,9 +618,11 @@ impl App {
 					.clone()
 					.or_else(|| request.tool_call.fields.title.clone())
 					.unwrap_or_else(|| stencil_i18n::tr!("app_input.permission").into_owned());
-				let sheet = Permission::new(id.clone(), *request, known.as_deref());
+				let from = self.asker(&request);
+				let sheet = Permission::new(id.clone(), *request, known.as_deref(), from);
 				self.overlays.open(sheet);
-				(id, permission::KEY.to_owned(), (osc::Kind::Permission, title))
+				let key = Permission::key_for(&id);
+				(id, key, (osc::Kind::Permission, title))
 			},
 			Waiting::Ask(id, message, form) => {
 				let blocker = question(message.clone());

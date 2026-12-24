@@ -889,6 +889,14 @@ impl AdapterInfo {
 			_ => false,
 		}
 	}
+
+	/// GPUs where smaller specialized pipelines pay off over uber-shaders:
+	/// llvmpipe (per-draw JIT cost) and Qualcomm Adreno (tight GPR budget).
+	pub(crate) fn uses_compact_pipelines(&self) -> bool {
+		self.is_llvmpipe()
+			|| (matches!(self.api, Api::Vulkan | Api::OpenGl | Api::OpenGlEs)
+				&& (self.vendor == 0x5143 || self.name.contains("Adreno")))
+	}
 }
 
 /// What a device can do, read once as it opens.
@@ -986,7 +994,7 @@ pub enum Error {
 
 #[cfg(test)]
 mod tests {
-	use super::Caps;
+	use super::{AdapterInfo, AdapterKind, Api, Caps};
 
 	#[test]
 	fn sample_counts_stop_at_what_is_wanted_and_offered() {
@@ -995,5 +1003,23 @@ mod tests {
 		assert_eq!(Caps::samples_up_to(counts, 3), 2);
 		assert_eq!(Caps::samples_up_to(counts, 1), 1);
 		assert_eq!(Caps::samples_up_to(1 << 1, 8), 1);
+	}
+
+	#[test]
+	fn adreno_compact_pipelines_exclude_direct3d11() {
+		let info = |api| AdapterInfo {
+			name: "Qualcomm(R) Adreno(TM) GPU".into(),
+			vendor: 0x5143,
+			device_id: None,
+			pci_address: None,
+			kind: AdapterKind::Integrated,
+			api,
+			driver: String::new(),
+			low_power: false,
+			headless: false,
+		};
+		assert!(!info(Api::Direct3D11).uses_compact_pipelines());
+		assert!(info(Api::Vulkan).uses_compact_pipelines());
+		assert!(info(Api::OpenGlEs).uses_compact_pipelines());
 	}
 }

@@ -563,6 +563,16 @@ fn drop_mounted(
 		return;
 	}
 	if taken {
+		// The head and lines of a run ([`crate::fold`]) before a call of a
+		// packed column outlive that column: taken out, they seat again with
+		// the call when it scrolls back.
+		let run =
+			|&deco: &NodeId| ui.has_class(deco, "sf-work-head") || ui.has_class(deco, "sf-work-line");
+		if ui.projected_prefix(m.el).iter().any(run)
+			&& let Some(parent) = ui.parent(m.el)
+		{
+			ui.set_projected_item_prefix(parent, m.el, &[]);
+		}
 		return;
 	}
 	if exit {

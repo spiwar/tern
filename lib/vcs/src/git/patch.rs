@@ -44,38 +44,38 @@ impl FileEntry {
 }
 
 #[derive(Clone, Debug)]
-struct FilePatch {
-	old_path: Option<String>,
-	new_path: Option<String>,
+struct FilePatch<'a> {
+	old_path: Option<&'a str>,
+	new_path: Option<&'a str>,
 	old_mode: Option<Mode>,
 	new_mode: Option<Mode>,
-	old_oid:  Option<String>,
-	new_oid:  Option<String>,
-	hunks:    Vec<Hunk>,
-	binary:   Vec<BinaryBlock>,
+	old_oid:  Option<&'a str>,
+	new_oid:  Option<&'a str>,
+	hunks:    Vec<Hunk<'a>>,
+	binary:   Vec<BinaryBlock<'a>>,
 }
 
 #[derive(Clone, Debug)]
-struct Hunk {
+struct Hunk<'a> {
 	old_start: usize,
 	old_count: usize,
 	new_start: usize,
 	new_count: usize,
-	lines:     Vec<HunkLine>,
+	lines:     Vec<HunkLine<'a>>,
 }
 
-#[derive(Clone, Debug)]
-struct HunkLine {
+#[derive(Clone, Copy, Debug)]
+struct HunkLine<'a> {
 	kind:       u8,
-	data:       Vec<u8>,
+	data:       &'a [u8],
 	no_newline: bool,
 }
 
 #[derive(Clone, Debug)]
-struct BinaryBlock {
+struct BinaryBlock<'a> {
 	kind:    BinaryKind,
 	size:    usize,
-	encoded: Vec<String>,
+	encoded: Vec<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -122,18 +122,19 @@ impl GitRepo {
 			// Locked before the read: a concurrent writer's entries are
 			// neither lost to nor overwritten by this one.
 			let lock = lock_index(&repo, options.index_path.as_deref())?;
-			let mut state = index_map_at(&repo, options.index_path.as_deref())?;
-			apply_patches_to_map(&repo, &mut state, &patches, options)?;
-			return write_index_map_at(&repo, &state, options.index_path.as_deref(), lock);
+			let previous = load_index_at(&repo, options.index_path.as_deref())?;
+			let mut overlay = IndexOverlay::new(previous.as_ref());
+			apply_patches(&repo, &mut overlay, &patches, options)?;
+			return write_index_overlay_at(&repo, &overlay, lock);
 		}
 		let mut filter = apply_filter(&repo, &patches, options.reverse)?;
 		let mut state = patch_worktree_map(self, &repo, &mut filter, &patches, options.reverse)?;
-		apply_patches_to_map(&repo, &mut state, &patches, options)?;
+		apply_patches(&repo, &mut state, &patches, options)?;
 		write_patch_worktree(self, &repo, &mut filter, &patches, options.reverse, &state)
 	}
 }
 
-fn parse_patch(text: &str) -> std::result::Result<Vec<FilePatch>, ApplyFailure> {
+fn parse_patch(text: &str) -> std::result::Result<Vec<FilePatch<'_>>, ApplyFailure> {
 	let starts: Vec<_> = text
 		.match_indices("diff --git ")
 		.filter(|(idx, _)| *idx == 0 || text.as_bytes()[idx - 1] == b'\n')
@@ -150,8 +151,8 @@ fn parse_patch(text: &str) -> std::result::Result<Vec<FilePatch>, ApplyFailure> 
 	Ok(files)
 }
 
-fn parse_file_patch(raw: &str) -> std::result::Result<FilePatch, ApplyFailure> {
-	let lines: Vec<&str> = raw.split_inclusive('\n').collect();
+fn parse_file_patch<'a>(raw: &'a str) -> std::result::Result<FilePatch<'a>, ApplyFailure> {
+	let lines: Vec<&'a str> = raw.split_inclusive('\n').collect();
 	let first = lines
 		.first()
 		.map_or_default(|line| line.trim_end_matches('\n'));
@@ -160,8 +161,8 @@ fn parse_file_patch(raw: &str) -> std::result::Result<FilePatch, ApplyFailure> {
 		.ok_or_else(|| ApplyFailure::invalid("patch.invalid_diff_header"))?;
 	let (old_token, new_token) = split_diff_paths(paths)?;
 	let mut patch = FilePatch {
-		old_path: Some(strip_side_path(old_token, 'a')),
-		new_path: Some(strip_side_path(new_token, 'b')),
+		old_path: Some(strip_side_path(old_token, b'a')),
+		new_path: Some(strip_side_path(new_token, b'b')),
 		old_mode: None,
 		new_mode: None,
 		old_oid:  None,
@@ -189,17 +190,17 @@ fn parse_file_patch(raw: &str) -> std::result::Result<FilePatch, ApplyFailure> {
 		} else if let Some(value) = line.strip_prefix("index ") {
 			let ids = value.split_whitespace().next().unwrap_or_default();
 			if let Some((old, new)) = ids.split_once("..") {
-				patch.old_oid = Some(old.to_owned());
-				patch.new_oid = Some(new.to_owned());
+				patch.old_oid = Some(old);
+				patch.new_oid = Some(new);
 			}
 			if let Some(mode) = value.split_whitespace().nth(1).and_then(parse_mode) {
 				patch.old_mode.get_or_insert(mode);
 				patch.new_mode.get_or_insert(mode);
 			}
 		} else if let Some(value) = line.strip_prefix("--- ") {
-			patch.old_path = parse_marker_path(value, 'a');
+			patch.old_path = parse_marker_path(value, b'a');
 		} else if let Some(value) = line.strip_prefix("+++ ") {
-			patch.new_path = parse_marker_path(value, 'b');
+			patch.new_path = parse_marker_path(value, b'b');
 		} else if line.starts_with("@@") {
 			let (hunk, next) = parse_hunk(&lines, index)?;
 			patch.hunks.push(hunk);
@@ -223,7 +224,7 @@ fn parse_file_patch(raw: &str) -> std::result::Result<FilePatch, ApplyFailure> {
 					if parse_binary_header(data).is_some() {
 						break;
 					}
-					encoded.push(data.to_owned());
+					encoded.push(data);
 					index += 1;
 				}
 				patch.binary.push(BinaryBlock { kind, size, encoded });
@@ -251,16 +252,19 @@ fn split_diff_paths(paths: &str) -> std::result::Result<(&str, &str), ApplyFailu
 		.ok_or_else(|| ApplyFailure::invalid("patch.invalid_diff_paths"))
 }
 
-fn unquote_path(path: &str) -> String {
-	path.trim_matches('"').to_owned()
+fn unquote_path(path: &str) -> &str {
+	path.trim_matches('"')
 }
 
-fn strip_side_path(token: &str, side: char) -> String {
-	let prefix = format!("{side}/");
-	unquote_path(token.strip_prefix(&prefix).unwrap_or(token))
+fn strip_side_path(token: &str, side: u8) -> &str {
+	let stripped = match token.as_bytes() {
+		[first, b'/', ..] if *first == side => &token[2..],
+		_ => token,
+	};
+	unquote_path(stripped)
 }
 
-fn parse_marker_path(value: &str, side: char) -> Option<String> {
+fn parse_marker_path(value: &str, side: u8) -> Option<&str> {
 	let path = value.split('\t').next().unwrap_or(value);
 	if path == "/dev/null" {
 		None
@@ -274,10 +278,14 @@ fn parse_mode(value: &str) -> Option<Mode> {
 	Mode::from_bits(bits)
 }
 
-fn parse_hunk(lines: &[&str], start: usize) -> std::result::Result<(Hunk, usize), ApplyFailure> {
+fn parse_hunk<'a>(
+	lines: &[&'a str],
+	start: usize,
+) -> std::result::Result<(Hunk<'a>, usize), ApplyFailure> {
 	let header = lines[start].trim_end_matches('\n');
 	let (old_start, old_count, new_start, new_count) = parse_hunk_header(header)?;
-	let mut body: Vec<HunkLine> = Vec::new();
+	let remaining = lines.len().saturating_sub(start + 1);
+	let mut body: Vec<HunkLine<'a>> = Vec::with_capacity(old_count.max(new_count).min(remaining));
 	let mut index = start + 1;
 	while index < lines.len() {
 		let line = lines[index];
@@ -296,7 +304,7 @@ fn parse_hunk(lines: &[&str], start: usize) -> std::result::Result<(Hunk, usize)
 			}
 			break;
 		};
-		body.push(HunkLine { kind, data: bare.as_bytes()[1..].to_vec(), no_newline: false });
+		body.push(HunkLine { kind, data: &bare.as_bytes()[1..], no_newline: false });
 		index += 1;
 	}
 	let actual_old = body.iter().filter(|line| line.kind != b'+').count();
@@ -338,10 +346,72 @@ fn parse_binary_header(line: &str) -> Option<(BinaryKind, usize)> {
 	Some((kind, size.parse().ok()?))
 }
 
-fn apply_patches_to_map(
+/// Path-to-entry store mutated while applying patches: either the full
+/// worktree map or an [`IndexOverlay`] that only tracks touched paths.
+trait EntryStore {
+	fn get(&self, path: &str) -> Option<FileEntry>;
+	fn insert(&mut self, path: String, entry: FileEntry);
+	fn remove(&mut self, path: &str);
+}
+
+impl EntryStore for BTreeMap<String, FileEntry> {
+	fn get(&self, path: &str) -> Option<FileEntry> {
+		Self::get(self, path).cloned()
+	}
+
+	fn insert(&mut self, path: String, entry: FileEntry) {
+		Self::insert(self, path, entry);
+	}
+
+	fn remove(&mut self, path: &str) {
+		Self::remove(self, path);
+	}
+}
+
+/// Overlay over a git index holding only paths modified by the patch, avoiding
+/// materializing a `BTreeMap<String, FileEntry>` for untouched entries.
+struct IndexOverlay<'a> {
+	base:    Option<&'a gix::index::File>,
+	changes: BTreeMap<String, Option<FileEntry>>,
+}
+
+impl<'a> IndexOverlay<'a> {
+	const fn new(base: Option<&'a gix::index::File>) -> Self {
+		Self { base, changes: BTreeMap::new() }
+	}
+}
+
+impl EntryStore for IndexOverlay<'_> {
+	fn get(&self, path: &str) -> Option<FileEntry> {
+		if let Some(entry) = self.changes.get(path) {
+			return entry.clone();
+		}
+		let index = self.base?;
+		let entry = index.entry_by_path_and_stage(BStr::new(path), Stage::Unconflicted)?;
+		Some(FileEntry {
+			id:            entry.id,
+			mode:          entry.mode,
+			intent_to_add: entry.flags.contains(Flags::INTENT_TO_ADD),
+		})
+	}
+
+	fn insert(&mut self, path: String, entry: FileEntry) {
+		self.changes.insert(path, Some(entry));
+	}
+
+	fn remove(&mut self, path: &str) {
+		if let Some(slot) = self.changes.get_mut(path) {
+			*slot = None;
+		} else {
+			self.changes.insert(path.to_owned(), None);
+		}
+	}
+}
+
+fn apply_patches(
 	repo: &gix::Repository,
-	state: &mut BTreeMap<String, FileEntry>,
-	patches: &[FilePatch],
+	state: &mut impl EntryStore,
+	patches: &[FilePatch<'_>],
 	options: &ApplyOptions,
 ) -> Result<()> {
 	for patch in patches {
@@ -358,7 +428,7 @@ fn apply_patches_to_map(
 				message: tr!("patch.path_exists", path = target_path.unwrap_or_default()),
 			});
 		}
-		let source = source_path.and_then(|path| state.get(path).cloned());
+		let source = source_path.and_then(|path| state.get(path));
 		if source_path.is_some() && source.is_none() {
 			return Err(Error::PatchFailed {
 				message: tr!("patch.path_not_found", path = source_path.unwrap_or_default()),
@@ -402,19 +472,19 @@ fn apply_patches_to_map(
 	Ok(())
 }
 
-fn patch_sides(
-	patch: &FilePatch,
+const fn patch_sides<'a>(
+	patch: &FilePatch<'a>,
 	reverse: bool,
-) -> (Option<&str>, Option<&str>, Option<Mode>, Option<Mode>) {
+) -> (Option<&'a str>, Option<&'a str>, Option<Mode>, Option<Mode>) {
 	if reverse {
-		(patch.new_path.as_deref(), patch.old_path.as_deref(), patch.new_mode, patch.old_mode)
+		(patch.new_path, patch.old_path, patch.new_mode, patch.old_mode)
 	} else {
-		(patch.old_path.as_deref(), patch.new_path.as_deref(), patch.old_mode, patch.new_mode)
+		(patch.old_path, patch.new_path, patch.old_mode, patch.new_mode)
 	}
 }
 
 fn apply_file_bytes(
-	patch: &FilePatch,
+	patch: &FilePatch<'_>,
 	source: &[u8],
 	reverse: bool,
 ) -> std::result::Result<Vec<u8>, ApplyFailure> {
@@ -438,8 +508,10 @@ fn apply_file_bytes(
 	let mut head: Vec<Line<'_>> = Vec::with_capacity(source_lines.len());
 	let mut tail = 0;
 	let mut offset: isize = 0;
+	let mut expected_buf: Vec<Line<'_>> = Vec::new();
+	let mut replacement_buf: Vec<Line<'_>> = Vec::new();
 	for hunk in &patch.hunks {
-		let (start, count, replacement, expected) = hunk_sides(hunk, reverse);
+		let (start, count) = fill_hunk_sides(hunk, reverse, &mut replacement_buf, &mut expected_buf);
 		let position = if count == 0 {
 			start as isize
 		} else {
@@ -451,28 +523,28 @@ fn apply_file_bytes(
 		let position = position as usize;
 		let applies = if position >= head.len() {
 			let from = tail + (position - head.len());
-			let end = from.saturating_add(expected.len());
-			let applies = source_lines.get(from..end) == Some(&expected[..]);
+			let end = from.saturating_add(expected_buf.len());
+			let applies = source_lines.get(from..end) == Some(&expected_buf[..]);
 			if applies {
 				head.extend_from_slice(&source_lines[tail..from]);
-				head.extend_from_slice(&replacement);
+				head.extend_from_slice(&replacement_buf);
 				tail = end;
 			}
 			applies
 		} else {
 			head.extend_from_slice(&source_lines[tail..]);
 			tail = source_lines.len();
-			let range = position..position + expected.len();
-			let applies = head.get(range.clone()) == Some(&expected[..]);
+			let range = position..position + expected_buf.len();
+			let applies = head.get(range.clone()) == Some(&expected_buf[..]);
 			if applies {
-				head.splice(range, replacement.iter().copied());
+				head.splice(range, replacement_buf.iter().copied());
 			}
 			applies
 		};
 		if !applies {
 			return Err(ApplyFailure::Context(tr!("patch.hunk_does_not_apply", line = start)));
 		}
-		offset += replacement.len() as isize - expected.len() as isize;
+		offset += replacement_buf.len() as isize - expected_buf.len() as isize;
 	}
 	head.extend_from_slice(&source_lines[tail..]);
 	let mut out = Vec::with_capacity(source.len());
@@ -493,22 +565,32 @@ struct Line<'a> {
 	newline: bool,
 }
 
-fn hunk_sides(hunk: &Hunk, reverse: bool) -> (usize, usize, Vec<Line<'_>>, Vec<Line<'_>>) {
-	let mut old = Vec::new();
-	let mut new = Vec::new();
+fn fill_hunk_sides<'a>(
+	hunk: &Hunk<'a>,
+	reverse: bool,
+	replacement: &mut Vec<Line<'a>>,
+	expected: &mut Vec<Line<'a>>,
+) -> (usize, usize) {
+	replacement.clear();
+	expected.clear();
+	let (old_dst, new_dst) = if reverse {
+		(replacement, expected)
+	} else {
+		(expected, replacement)
+	};
 	for line in &hunk.lines {
-		let content = Line { data: &line.data, newline: !line.no_newline };
+		let content = Line { data: line.data, newline: !line.no_newline };
 		if line.kind != b'+' {
-			old.push(content);
+			old_dst.push(content);
 		}
 		if line.kind != b'-' {
-			new.push(content);
+			new_dst.push(content);
 		}
 	}
 	if reverse {
-		(hunk.new_start, hunk.new_count, old, new)
+		(hunk.new_start, hunk.new_count)
 	} else {
-		(hunk.old_start, hunk.old_count, new, old)
+		(hunk.old_start, hunk.old_count)
 	}
 }
 
@@ -528,10 +610,10 @@ fn split_lines(bytes: &[u8]) -> Vec<Line<'_>> {
 }
 
 fn decode_binary_block(
-	block: &BinaryBlock,
+	block: &BinaryBlock<'_>,
 	base: &[u8],
 ) -> std::result::Result<Vec<u8>, ApplyFailure> {
-	let mut compressed = Vec::new();
+	let mut compressed = Vec::with_capacity(block.encoded.len().saturating_mul(52));
 	for line in &block.encoded {
 		let bytes = line.as_bytes();
 		let Some(prefix) = bytes.first().copied() else {
@@ -542,7 +624,7 @@ fn decode_binary_block(
 			b'a'..=b'z' => usize::from(prefix - b'a' + 27),
 			_ => return Err(ApplyFailure::invalid("patch.invalid_binary_line_length")),
 		};
-		let mut decoded = Vec::with_capacity((bytes.len().saturating_sub(1) / 5) * 4);
+		let base_len = compressed.len();
 		for chunk in bytes[1..].chunks(5) {
 			if chunk.len() != 5 {
 				return Err(ApplyFailure::invalid("patch.truncated_base85_group"));
@@ -555,12 +637,12 @@ fn decode_binary_block(
 					.and_then(|value| value.checked_add(digit))
 					.ok_or_else(|| ApplyFailure::invalid("patch.base85_overflow"))?;
 			}
-			decoded.extend_from_slice(&value.to_be_bytes());
+			compressed.extend_from_slice(&value.to_be_bytes());
 		}
-		if decoded_len > decoded.len() {
+		if decoded_len > compressed.len() - base_len {
 			return Err(ApplyFailure::invalid("patch.binary_line_exceeds_payload"));
 		}
-		compressed.extend_from_slice(&decoded[..decoded_len]);
+		compressed.truncate(base_len + decoded_len);
 	}
 	let inflate_size = block.size;
 	let mut inflated = vec![0; inflate_size];
@@ -585,14 +667,25 @@ fn decode_binary_block(
 	}
 }
 
-fn decode_base85(byte: u8) -> std::result::Result<u8, ApplyFailure> {
+const BASE85_DECODE: [u8; 256] = {
 	const ALPHABET: &[u8; 85] =
 		b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
-	ALPHABET
-		.iter()
-		.position(|candidate| *candidate == byte)
-		.map(|position| position as u8)
-		.ok_or_else(|| ApplyFailure::Invalid(tr!("patch.invalid_base85_byte", byte = byte)))
+	let mut table = [0xff_u8; 256];
+	let mut i = 0;
+	while i < ALPHABET.len() {
+		table[ALPHABET[i] as usize] = i as u8;
+		i += 1;
+	}
+	table
+};
+
+fn decode_base85(byte: u8) -> std::result::Result<u8, ApplyFailure> {
+	let digit = BASE85_DECODE[usize::from(byte)];
+	if digit == 0xff {
+		Err(ApplyFailure::Invalid(tr!("patch.invalid_base85_byte", byte = byte)))
+	} else {
+		Ok(digit)
+	}
 }
 
 fn apply_git_delta(base: &[u8], delta: &[u8]) -> std::result::Result<Vec<u8>, ApplyFailure> {
@@ -683,14 +776,14 @@ fn read_delta_varint(data: &[u8], cursor: &mut usize) -> std::result::Result<usi
 
 fn merge_patch_bytes(
 	repo: &gix::Repository,
-	patch: &FilePatch,
+	patch: &FilePatch<'_>,
 	current: Option<&FileEntry>,
 	reverse: bool,
 ) -> Result<Vec<u8>> {
 	let old_oid = if reverse {
-		patch.new_oid.as_deref()
+		patch.new_oid
 	} else {
-		patch.old_oid.as_deref()
+		patch.old_oid
 	}
 	.ok_or_else(|| Error::PatchFailed { message: tr!("patch.missing_index_base").into_owned() })?;
 	let base_id = resolve_object(repo, old_oid)?;
@@ -716,11 +809,7 @@ fn merge_patch_bytes(
 		.write_blob(&theirs)
 		.map_err(|err| Error::backend("git apply 3-way theirs", err))?
 		.detach();
-	let path = patch
-		.new_path
-		.as_deref()
-		.or(patch.old_path.as_deref())
-		.unwrap_or("file");
+	let path = patch.new_path.or(patch.old_path).unwrap_or("file");
 	let base_tree =
 		write_tree_map(repo, &BTreeMap::from([(path.to_owned(), FileEntry::new(base_blob, mode))]))?;
 	let ours_tree =
@@ -776,20 +865,8 @@ fn merge_tree_maps(
 fn blob_bytes(repo: &gix::Repository, id: gix::ObjectId) -> Result<Vec<u8>> {
 	repo
 		.find_blob(id)
-		.map(|blob| blob.data.clone())
+		.map(|blob| blob.detach().data)
 		.map_err(|err| Error::backend("git read blob", err))
-}
-
-fn index_map(repo: &gix::Repository) -> Result<BTreeMap<String, FileEntry>> {
-	let index = load_index_or_head(repo, "git read index")?;
-	Ok(index_state_map(&index))
-}
-
-fn index_map_at(
-	repo: &gix::Repository,
-	index_path: Option<&Path>,
-) -> Result<BTreeMap<String, FileEntry>> {
-	Ok(load_index_at(repo, index_path)?.map_or_default(|index| index_state_map(&index)))
 }
 
 /// The index at `index_path`, or the repository's when `None`; `None` when an
@@ -815,21 +892,6 @@ fn load_index_at(
 	}
 }
 
-fn index_state_map(index: &gix::index::State) -> BTreeMap<String, FileEntry> {
-	let mut map = BTreeMap::new();
-	for entry in index.entries() {
-		if entry.stage() == gix::index::entry::Stage::Unconflicted {
-			let path = entry.path(index);
-			map.insert(path.to_str_lossy().into_owned(), FileEntry {
-				id:            entry.id,
-				mode:          entry.mode,
-				intent_to_add: entry.flags.contains(Flags::INTENT_TO_ADD),
-			});
-		}
-	}
-	map
-}
-
 fn tree_map(repo: &gix::Repository, tree: gix::ObjectId) -> Result<BTreeMap<String, FileEntry>> {
 	let index = repo
 		.index_from_tree(&tree)
@@ -851,10 +913,10 @@ fn patch_worktree_map(
 	repo: &GitRepo,
 	gix_repo: &gix::Repository,
 	filter: &mut WorktreeFilter<'_>,
-	patches: &[FilePatch],
+	patches: &[FilePatch<'_>],
 	reverse: bool,
 ) -> Result<BTreeMap<String, FileEntry>> {
-	let index = index_map(gix_repo)?;
+	let index = load_index_or_head(gix_repo, "git read index")?;
 	let mut state = BTreeMap::new();
 	for patch in patches {
 		let (source, target, source_mode, target_mode) = patch_sides(patch, reverse);
@@ -865,7 +927,7 @@ fn patch_worktree_map(
 			continue;
 		}
 		let mode = index
-			.get(path)
+			.entry_by_path_and_stage(BStr::new(path), Stage::Unconflicted)
 			.map(|entry| entry.mode)
 			.or(source_mode)
 			.or(target_mode)
@@ -886,7 +948,7 @@ fn patch_worktree_map(
 /// (`CONV_EOL_KEEP_CRLF`) so the CRLF context still matches.
 fn apply_filter<'repo>(
 	repo: &'repo gix::Repository,
-	patches: &[FilePatch],
+	patches: &[FilePatch<'_>],
 	reverse: bool,
 ) -> Result<WorktreeFilter<'repo>> {
 	let mut filter = WorktreeFilter::renormalizing(repo, "git apply")?;
@@ -902,7 +964,7 @@ fn apply_filter<'repo>(
 
 /// Mirrors git's `check_old_for_crlf`: a complete preimage line (context, or
 /// removed — added when reversed) ending in CRLF.
-fn crlf_in_preimage(patch: &FilePatch, reverse: bool) -> bool {
+fn crlf_in_preimage(patch: &FilePatch<'_>, reverse: bool) -> bool {
 	let removed = if reverse { b'+' } else { b'-' };
 	patch.hunks.iter().flat_map(|hunk| &hunk.lines).any(|line| {
 		(line.kind == b' ' || line.kind == removed) && !line.no_newline && line.data.ends_with(b"\r")
@@ -969,22 +1031,48 @@ fn lock_index(repo: &gix::Repository, index_path: Option<&Path>) -> Result<gix::
 	.map_err(|err| Error::backend("git lock index", err))
 }
 
-/// Writes `map` as the index at `index_path` through its held `lock`.
-fn write_index_map_at(
+/// Writes `overlay` applied onto `overlay.base` through its held `lock`,
+/// copying untouched index entries directly without building an intermediate
+/// `BTreeMap` of every tracked path.
+fn write_index_overlay_at(
 	repo: &gix::Repository,
-	map: &BTreeMap<String, FileEntry>,
-	index_path: Option<&Path>,
+	overlay: &IndexOverlay<'_>,
 	lock: gix::lock::File,
 ) -> Result<()> {
-	// Entries the map leaves as they were keep their stat data and flags:
+	// Entries the overlay leaves as they were keep their stat data and flags:
 	// zeroed stats make every later status re-hash each tracked file, and
 	// sparse checkouts would lose their skip-worktree bits.
-	let previous = load_index_at(repo, index_path)?;
 	let mut state = gix::index::State::new(repo.object_hash());
-	for (path, entry) in map {
+	if let Some(previous) = overlay.base {
+		for entry in previous.entries() {
+			if entry.stage() != Stage::Unconflicted {
+				continue;
+			}
+			let rela_path = entry.path(previous);
+			let overridden = std::str::from_utf8(rela_path)
+				.is_ok_and(|path_str| overlay.changes.contains_key(path_str));
+			if overridden {
+				continue;
+			}
+			// A stat as new as the old index is racy: only that index's
+			// timestamp makes git re-check the file's content, and the index
+			// written here is newer, so the stat is dropped to keep the check
+			// (git smudges such entries when it writes an index).
+			let stat = if entry.stat.is_racy(previous.timestamp(), Default::default()) {
+				Stat::default()
+			} else {
+				entry.stat
+			};
+			state.dangerously_push_entry(stat, entry.id, entry.flags, entry.mode, rela_path);
+		}
+	}
+	for (path, entry) in &overlay.changes {
+		let Some(entry) = entry else {
+			continue;
+		};
 		validate_repo_path(path).map_err(ApplyFailure::into_error)?;
 		let rela_path = BStr::new(path.as_bytes());
-		let unchanged = previous.as_ref().and_then(|index| {
+		let unchanged = overlay.base.and_then(|index| {
 			let old = index
 				.entry_by_path_and_stage(rela_path, Stage::Unconflicted)
 				.filter(|old| {
@@ -992,10 +1080,6 @@ fn write_index_map_at(
 						&& old.mode == entry.mode
 						&& old.flags.contains(Flags::INTENT_TO_ADD) == entry.intent_to_add
 				})?;
-			// A stat as new as the old index is racy: only that index's
-			// timestamp makes git re-check the file's content, and the index
-			// written here is newer, so the stat is dropped to keep the check
-			// (git smudges such entries when it writes an index).
 			let stat = if old.stat.is_racy(index.timestamp(), Default::default()) {
 				Stat::default()
 			} else {
@@ -1062,7 +1146,7 @@ fn write_patch_worktree(
 	repo: &GitRepo,
 	gix_repo: &gix::Repository,
 	filter: &mut WorktreeFilter<'_>,
-	patches: &[FilePatch],
+	patches: &[FilePatch<'_>],
 	reverse: bool,
 	state: &BTreeMap<String, FileEntry>,
 ) -> Result<()> {
@@ -1664,5 +1748,90 @@ mod tests {
 			fs::read(temp.path().join("file.txt")).expect("untouched file"),
 			b"one\ntwo\nOTHER\nfour\nfive\n"
 		);
+	}
+
+	#[test]
+	fn patch_rejects_inflated_hunk_count_without_panicking() {
+		let temp = init(&[("file.txt", b"base\n")]);
+		let repository = repo(temp.path());
+		let huge = usize::MAX;
+		let patches = [
+			format!(
+				"diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1,{huge} +1,1 \
+				 @@\n-base\n+next\n"
+			),
+			"diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1,1000000000 \
+			 +1,1000000000 @@\n-base\n+next\n"
+				.to_owned(),
+		];
+		for patch in &patches {
+			let err = repository
+				.apply_patch(patch, &ApplyOptions::default())
+				.expect_err("malformed hunk count must fail");
+			assert!(matches!(err, Error::PatchFailed { .. }), "unexpected error: {err:?}");
+		}
+		assert_eq!(fs::read(temp.path().join("file.txt")).expect("untouched file"), b"base\n");
+	}
+
+	#[test]
+	fn patch_cached_create_utf8_replacement_preserves_raw_byte_index_entry() {
+		let temp = init(&[("base.txt", b"base\n")]);
+		let repository = repo(temp.path());
+		let gix_repo = gix::open(temp.path()).expect("open gix repo");
+		let raw_blob = gix_repo
+			.write_blob(b"raw bytes\n")
+			.expect("write raw blob")
+			.detach();
+		let index_path = temp.path().join("raw-byte.index");
+		let mut state = gix::index::State::new(gix_repo.object_hash());
+		let raw_path: &[u8] = b"bad-\xff.txt";
+		state.dangerously_push_entry(
+			Stat::default(),
+			raw_blob,
+			Flags::empty(),
+			Mode::FILE,
+			BStr::new(raw_path),
+		);
+		state.sort_entries();
+		let mut index_file = gix::index::File::from_state(state, index_path.clone());
+		index_file
+			.write(gix::index::write::Options::default())
+			.expect("write seed index");
+
+		let replacement_path = "bad-\u{FFFD}.txt";
+		let patch = format!(
+			"diff --git a/{replacement_path} b/{replacement_path}\nnew file mode 100644\n--- \
+			 /dev/null\n+++ b/{replacement_path}\n@@ -0,0 +1 @@\n+utf8 replacement\n"
+		);
+		let options = ApplyOptions {
+			cached:     true,
+			index_path: Some(index_path.clone()),
+			reverse:    false,
+			three_way:  false,
+		};
+		repository
+			.apply_patch(&patch, &options)
+			.expect("stage UTF-8 U+FFFD path alongside raw-byte entry");
+
+		let updated = gix::index::File::at(
+			&index_path,
+			gix_repo.object_hash(),
+			false,
+			gix::index::decode::Options::default(),
+		)
+		.expect("reload updated index");
+		let raw_entry = updated
+			.entry_by_path_and_stage(BStr::new(raw_path), Stage::Unconflicted)
+			.expect("raw-byte index entry must be preserved");
+		assert_eq!(raw_entry.id, raw_blob);
+		let utf8_entry = updated
+			.entry_by_path_and_stage(BStr::new(replacement_path.as_bytes()), Stage::Unconflicted)
+			.expect("new UTF-8 U+FFFD entry must be staged");
+		let staged_blob = gix_repo
+			.find_object(utf8_entry.id)
+			.expect("read staged blob")
+			.data
+			.clone();
+		assert_eq!(staged_blob, b"utf8 replacement\n");
 	}
 }

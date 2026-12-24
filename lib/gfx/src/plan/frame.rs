@@ -626,6 +626,7 @@ impl Canvas {
 			phase: Vec2::ZERO,
 			through: false,
 			blended: false,
+			opaque_pixels: clear.0[3] >= 1.0,
 			batch: None,
 			missing: false,
 			alpha: 1.0,

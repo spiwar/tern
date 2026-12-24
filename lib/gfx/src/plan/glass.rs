@@ -20,10 +20,13 @@ pub(super) struct GlassShape {
 /// One region of a glass batch ([`Canvas::glass`]).
 pub(super) struct GlassSlot {
 	/// The region's plane mapping, its texel 0 at the atlas's.
-	pub(super) space: DispSpace,
+	pub(super) space:   DispSpace,
 	/// Its texels in the atlas, `[x, y, w, h]`.
-	pub(super) rect:  [u32; 4],
-	pub(super) shape: GlassShape,
+	pub(super) rect:    [u32; 4],
+	/// The texels the composite can sample ([`BackdropJob::sampled`]), all a
+	/// glass pass that comes last draws.
+	pub(super) scissor: [u32; 4],
+	pub(super) shape:   GlassShape,
 }
 
 impl Canvas {
@@ -74,6 +77,7 @@ impl Canvas {
 		scale: f32,
 		ops: &mut Vec<Op>,
 		release: bool,
+		tight: bool,
 	) -> Tex {
 		let (wide, _, factor) =
 			self.blur_low(sh, device, src, ext, glass.sigma() * scale, true, ops, release);
@@ -93,7 +97,7 @@ impl Canvas {
 				p.v[2] = light;
 				p.v[3] = [x as f32, y as f32, (x + w) as f32, (y + h) as f32];
 				p.v[4] = [factor, face.cap, 0.0, 0.0];
-				(self.push_fparams(p), slot.rect)
+				(self.push_fparams(p), if tight { slot.scissor } else { slot.rect })
 			})
 			.collect();
 		ops.push(Op::Glass { target, extent: ext, src, aux: wide, slots: draws });

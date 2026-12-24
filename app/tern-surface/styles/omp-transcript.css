@@ -169,7 +169,7 @@
 	   above a reply that shows nothing: without a box, it adds no gap to take back. */
 	:scope
 		> .sf-col[data-role^='omp.assistant']:not(.sf-void, :has(> [data-role='omp.turn.usage']))
-		+ .sf-work-head,
+		+ :is(.sf-work-head, [data-role='omp.compact']:has(> .sf-work-head)),
 	:scope > [data-role^='omp.assistant'] > .sf-md + .sf-work-head,
 	:scope > * > .sf-deco + .sf-work:not(.sf-folded) {
 		margin-top: calc(0px - var(--sf-work-gap));
@@ -621,6 +621,10 @@
 	}
 	/* an opened step's line is its head: the tool's, card's or thought's own head hides */
 	:scope > .sf-work-open:is(.sf-tool, .sf-card) > :is(.sf-tool-head, .sf-card-head),
+	:scope
+		> [data-role='omp.compact']
+		> .sf-work-open:is(.sf-tool, .sf-card)
+		> :is(.sf-tool-head, .sf-card-head),
 	:scope > .sf-work-open .sf-section[data-role^='omp.thinking'] > .sf-section-head,
 	:scope > * > .sf-section.sf-work-open[data-role^='omp.thinking'] > .sf-section-head {
 		display: none;
@@ -634,7 +638,10 @@
 }
 
 @scope (.sf-region) {
-	.sf-main > .sf-work-lead {
+	.sf-main > .sf-work-lead,
+	/* the column omp packs one-row calls in takes back the gap to its run above it too, also with
+	   every call folded, unless the run starts in it */
+	.sf-main > [data-role='omp.compact']:has(> .sf-work):not(:has(> .sf-work-head)) {
 		margin-top: calc(0px - var(--sf-work-gap));
 	}
 }
@@ -684,7 +691,7 @@
 	/* work right under that footer keeps the gap it hangs in: no pulling up to the reply */
 	.sf-main
 		> [data-role='omp.assistant']:has(> [data-role='omp.turn.usage'])
-		+ :is(.sf-work, .sf-work-lead, .sf-work-head) {
+		+ :is(.sf-work, .sf-work-lead, .sf-work-head, [data-role='omp.compact']) {
 		margin-top: 0;
 	}
 	:is([data-role='omp.turn.usage'], [data-role='omp.user.tools']) {
@@ -1063,6 +1070,12 @@
 	}
 	.sf-section[data-role^='omp.thinking'] > .sf-section-body .md {
 		color: inherit;
+	}
+	/* a thought without a head: omp's think tool, and a subagent's in its running task card */
+	.sf-md[data-role='omp.think'],
+	.sf-md[data-role='omp.think'] .md {
+		color: var(--omp-thinkingText, var(--t3));
+		font-style: italic;
 	}
 	/* a thought's rail (kinds/md/rail.rs): its steps are dots on one line, which stands in for the
 	   guide; the newest step is open, an older one folds to its head on one line, and a step said

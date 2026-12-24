@@ -449,6 +449,9 @@
 	.sf-t-em {
 		font-style: italic;
 	}
+	.sf-t-strike {
+		text-decoration: line-through;
+	}
 	.sf-t-accent {
 		color: var(--sf-c-accent);
 	}

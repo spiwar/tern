@@ -204,15 +204,18 @@ impl Client {
 	/// post or a hosted Carly's open; answers wake the window; dropping it
 	/// sends `Close`.
 	pub fn omp_session(&self) -> OmpSession {
-		let inbox = Arc::new(OmpInbox::default());
-		let id = self.shared.subsystems().omps.insert(Arc::clone(&inbox));
-		OmpSession { id, inbox, shared: Arc::clone(&self.shared) }
+		self.omp_session_of(OmpInbox::default())
 	}
 
 	/// An [`Self::omp_session`] for [`OmpSession::usage`]: its answers wake
 	/// the usage widgets.
 	pub fn usage_session(&self) -> OmpSession {
-		let inbox = Arc::new(OmpInbox { widgets: true, ..OmpInbox::default() });
+		self.omp_session_of(OmpInbox { widgets: true, ..OmpInbox::default() })
+	}
+
+	/// A session answered into `inbox`.
+	fn omp_session_of(&self, inbox: OmpInbox) -> OmpSession {
+		let inbox = Arc::new(inbox);
 		let id = self.shared.subsystems().omps.insert(Arc::clone(&inbox));
 		OmpSession { id, inbox, shared: Arc::clone(&self.shared) }
 	}

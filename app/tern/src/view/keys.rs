@@ -2897,6 +2897,70 @@ mod tests {
 		assert!(settings.keybinds.is_empty(), "{:?}", settings.keybinds);
 	}
 
+	/// The focused editor must actually receive the recorded chord, not
+	/// just return the right action from `resolve`.
+	#[cfg(native)]
+	#[test]
+	fn recorded_ctrl_tab_cycles_sql_tabs_before_the_outer_tab() {
+		use crate::{
+			session::{
+				Session,
+				file::Where,
+				sqlite::{Start, Target},
+			},
+			settings::Settings,
+			view::sqlite::{SqliteView, execute},
+		};
+
+		let dir = tempfile::tempdir().unwrap();
+		let mut settings = Settings { shell: "/bin/sh".into(), ..Settings::default() };
+		let keys = keymap::extra_key(&settings, "ctrl+tab").unwrap();
+		keymap::bind(&mut settings, &keys, &Action::Run(Command::NextTab));
+		let next = KeyPress::new(
+			Key::Tab,
+			Held { ctrl: true, ..Held::default() }.modifiers(settings.keyboard().keymap()),
+		);
+		let mut app = Tern::new(Session::new(settings, dir.path().to_owned(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		apply(&mut app);
+		let shell = app.session.tab().unwrap().id;
+		let id = app
+			.session
+			.new_sqlite(Target::Memory, Start::Open, Where::Tab);
+		let outer = app.session.tab().unwrap().id;
+		assert_ne!(outer, shell);
+		app.render();
+		let start = std::time::Instant::now();
+		while !app
+			.stage
+			.registered::<SqliteView>(id)
+			.is_some_and(SqliteView::is_open)
+		{
+			assert!(start.elapsed().as_secs() < 10, "in-memory database did not open");
+			app.poll();
+			app.render();
+			std::thread::sleep(std::time::Duration::from_millis(5));
+		}
+		execute::open_sql(&mut app, id, "Second query", "SELECT 2".into(), false);
+		let queries =
+			|app: &Tern| execute::state(app.stage.registered::<SqliteView>(id).unwrap(), &app.ui);
+		assert_eq!(queries(&app)["tabs"].as_array().unwrap().len(), 2);
+		assert_eq!(queries(&app)["current"], 1);
+		assert!(execute::any_editor_focused(&app));
+		type_key(&mut app, &next);
+		assert_eq!(app.session.tab().unwrap().id, outer);
+		assert_eq!(queries(&app)["current"], 0);
+
+		execute::chord(&mut app, id, keymap::sqlite::execute::Key::CloseTab);
+		app.render();
+		assert_eq!(queries(&app)["tabs"].as_array().unwrap().len(), 1);
+		execute::focus_editor(&mut app, id);
+		assert!(execute::any_editor_focused(&app));
+		type_key(&mut app, &next);
+		assert_eq!(app.session.tab().unwrap().id, shell);
+	}
+
 	/// New session's ⇧⌘N (PCs: Ctrl+Shift+F9) starts a session.
 	#[test]
 	fn the_new_session_key_starts_one() {

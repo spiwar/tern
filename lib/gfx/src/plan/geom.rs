@@ -294,6 +294,11 @@ fn snap_axes(m: &Mat4, origin: Vec2, scale: f32, parent: &Surf, [x, y]: [bool; 2
 	Mat4::from_translation(Vec3::new(nudge(x, px), nudge(y, py), 0.0)) * *m
 }
 
+/// [`axis_aligned`] for a transform that neither flips nor collapses an axis.
+pub(super) fn upright(m: &Mat4) -> Option<(f32, f32, f32, f32)> {
+	axis_aligned(m).filter(|&(sx, sy, ..)| sx > 0.0 && sy > 0.0)
+}
+
 /// Whether a layer's texel grid (`scale` texels per px, a texel starting at
 /// local `origin`) lies on `parent`'s once the translation `shift` places it
 /// there, within a step of [`PHASES`], as a cached raster is reused: its

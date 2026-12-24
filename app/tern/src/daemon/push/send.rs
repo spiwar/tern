@@ -275,6 +275,25 @@ impl Queue {
 	}
 }
 
+/// Adds `duration` to `base`, saturating at the largest `Instant` the platform
+/// can represent rather than panicking or dropping a gateway backoff.
+fn saturating_add(base: Instant, duration: Duration) -> Instant {
+	if let Some(exact) = base.checked_add(duration) {
+		return exact;
+	}
+	let mut lo = 0_u64;
+	let mut hi = duration.as_secs();
+	while lo < hi {
+		let mid = lo + (hi - lo).div_ceil(2);
+		if base.checked_add(Duration::from_secs(mid)).is_some() {
+			lo = mid;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	base.checked_add(Duration::from_secs(lo)).unwrap_or(base)
+}
+
 /// Each grant's budget for surface states as the gateway keeps it
 /// ([`SURFACE_EVERY`], [`SURFACE_BURST`]), so a busy surface's states wait
 /// on the host for room: for each grant, when the posts it made will have
@@ -300,9 +319,11 @@ impl Pace {
 	/// Charges grant `grant` a post the gateway counted at `now`.
 	fn spend(&mut self, grant: &str, now: Instant) {
 		match self.0.get_mut(grant) {
-			Some(paid) => *paid = (*paid).max(now) + SURFACE_EVERY,
+			Some(paid) => *paid = saturating_add((*paid).max(now), SURFACE_EVERY),
 			None => {
-				self.0.insert(grant.to_owned(), now + SURFACE_EVERY);
+				self
+					.0
+					.insert(grant.to_owned(), saturating_add(now, SURFACE_EVERY));
 			},
 		}
 	}
@@ -310,7 +331,8 @@ impl Pace {
 	/// The gateway refused grant `grant` a post at `now` for its budget and
 	/// admits the next `after` from then: the host's count follows it.
 	fn spent(&mut self, grant: &str, now: Instant, after: Duration) {
-		self.0.insert(grant.to_owned(), now + after + Self::AHEAD);
+		let total = after.saturating_add(Self::AHEAD);
+		self.0.insert(grant.to_owned(), saturating_add(now, total));
 	}
 
 	/// Drops grant `grant`'s budget.
@@ -757,5 +779,26 @@ mod tests {
 		);
 		assert_eq!(end["dismiss_s"].as_u64(), Some(240));
 		assert_eq!(read(&surface("g", Event::Start, state))["event"].as_str(), Some("start"));
+	}
+
+	#[test]
+	fn verdict_preserves_gateway_retry_after_and_pace_spent_saturates_without_panic() {
+		assert_eq!(verdict(429, Some("86400")), Verdict::Retry(Some(Duration::from_hours(24))));
+		assert_eq!(
+			verdict(429, Some("18446744073709551615")),
+			Verdict::Retry(Some(Duration::from_secs(u64::MAX)))
+		);
+
+		let now = Instant::now();
+		let mut pace = Pace::default();
+		pace.spent("g", now, Duration::from_secs(600));
+		assert_eq!(pace.due("g", now), now + Duration::from_secs(600));
+
+		// Extreme delays must saturate to a far-future deadline rather than
+		// panicking or dropping pacing (`due() == now`).
+		pace.spent("g", now, Duration::MAX);
+		assert!(pace.due("g", now) > now + Duration::from_hours(24));
+		pace.spend("g", now);
+		assert!(pace.due("g", now) > now + Duration::from_hours(24));
 	}
 }

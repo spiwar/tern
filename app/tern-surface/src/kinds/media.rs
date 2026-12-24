@@ -1505,7 +1505,7 @@ mod tests {
 		));
 		cache.release(&mut ui, "first", "d");
 		cache.trim(&mut ui, 0);
-		assert_eq!(ui.images[&first.frames.keys[0]].size, [0, 0]);
+		assert!(!ui.images.contains_key(&first.frames.keys[0]));
 		let epoch = queued(&mut cache, "first", "e", png);
 		let next = complete(&mut cache, &mut ui, main, "first", epoch)
 			.0
@@ -1513,7 +1513,7 @@ mod tests {
 		assert_ne!(next.frames.keys[0], first.frames.keys[0]);
 		cache.release(&mut ui, "first", "e");
 		cache.prune(&mut ui, &Surfaces::default());
-		assert_eq!(ui.images[&next.frames.keys[0]].size, [0, 0]);
+		assert!(!ui.images.contains_key(&next.frames.keys[0]));
 		cache.clear(&mut ui);
 		assert!(cache.entries.is_empty());
 	}
@@ -1561,7 +1561,7 @@ mod tests {
 			1
 		);
 		cache.clear(&mut ui);
-		assert_eq!(ui.images[&upload.frames.keys[0]].size, [0, 0]);
+		assert!(!ui.images.contains_key(&upload.frames.keys[0]));
 		assert!(cache.complete(&mut ui, main, "same", new).is_none());
 		let pending = queued(&mut cache, "pending", "node", png(1, 1));
 		cache.clear(&mut ui);
@@ -1624,7 +1624,7 @@ mod tests {
 			IDLE_IMAGES
 		);
 		cache.clear(&mut ui);
-		assert!(ui.images.values().all(|entry| entry.size == [0, 0]));
+		assert!(ui.images.is_empty());
 	}
 
 	#[test]

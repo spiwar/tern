@@ -4,10 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use serde_json::{Value, json};
+use serde_json::Value;
 use stencil_acp::{
 	RpcError, acp,
-	catalog::Source,
 	ext::{self, legacy},
 };
 
@@ -266,13 +265,14 @@ impl App {
 		}
 	}
 
-	/// `session/fork` of session `id` in the chat's folder, cut after the
-	/// message `at` names when given; the copy opens once forked.
-	pub(super) fn fork_session(&mut self, id: acp::SessionId, at: Option<&ForkPoint>) {
+	/// `session/fork` of session `id` in the chat's folder; the copy opens
+	/// once forked. For a rewind it is cut after the message `cut` names, with
+	/// the transcript entries to keep should the agent refuse.
+	pub(super) fn fork_session(&mut self, id: acp::SessionId, cut: Option<(&ForkPoint, usize)>) {
 		let dirs = self.launch.add_dirs.clone();
 		let (servers, dirs) = self.extras(&dirs);
 		let mut meta = self.session_meta();
-		if let Some(at) = at {
+		if let Some((at, _)) = cut {
 			let fork = ext::fork_meta(&at.message_id, at.fingerprint.as_deref(), at.occurrence);
 			meta = Some(merge_meta(meta, fork));
 		}
@@ -280,7 +280,8 @@ impl App {
 			.mcp_servers(servers)
 			.additional_directories(dirs)
 			.meta(meta);
-		self.request(acp::AGENT_METHOD_NAMES.session_fork, &request, Pending::Fork);
+		let keep = cut.map(|(_, keep)| keep);
+		self.request(acp::AGENT_METHOD_NAMES.session_fork, &request, Pending::Fork(keep));
 	}
 
 	/// `session/new`.
@@ -330,7 +331,7 @@ impl App {
 	/// or where it moves would reach the session it replaces.
 	pub(super) fn opening_session(&self) -> bool {
 		self.requests.in_flight(|p| {
-			matches!(p, Pending::New(..) | Pending::Fork | Pending::Load(_) | Pending::Resume(_))
+			matches!(p, Pending::New(..) | Pending::Fork(_) | Pending::Load(_) | Pending::Resume(_))
 		})
 	}
 
@@ -685,17 +686,7 @@ impl App {
 		self.session.id = Some(id);
 		self.sign_in.signed_out = false;
 		self.index_session(None);
-		// The agent reads the account's usage through a live session, so it
-		// has a full snapshot only once one exists.
-		if self.agent.quota.supported {
-			self.send(Request {
-				what:   Pending::QuotaStatus,
-				method: ext::QUOTA_STATUS,
-				params: json!({}),
-			});
-		} else {
-			self.refresh_agy(true);
-		}
+		self.ask_quota();
 		if let Some(saved) = default_model
 			&& let Some((model, effort)) =
 				saved_model(&self.transcript.session.config, self.session.legacy.as_ref(), saved)
@@ -731,7 +722,7 @@ impl App {
 	/// Antigravity, also the one whose id the name spells).
 	pub(super) fn apply_model(&mut self, model: &str) {
 		let config = &self.transcript.session.config;
-		let agy = self.launch.agent.id == "agy" && self.launch.agent.source == Source::BuiltIn;
+		let agy = self.agy();
 		match config_pick(config, &acp::SessionConfigOptionCategory::Model, model) {
 			Some((_, _, true)) => {},
 			Some((id, value, false)) => {

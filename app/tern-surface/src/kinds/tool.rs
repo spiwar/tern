@@ -562,7 +562,14 @@ fn props(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, first: bool) {
 	let target = p.text("target");
 	let href = match p.get("target") {
 		Some(Value::String(raw)) if tk == "path" => {
-			Some(path_href(raw, p.str("href"), p.arr("meta")))
+			// omp's read takes a question about the file after its path
+			// (`shot.png?q=…`), and sends the file's own `href` only once read.
+			let file = if name == "read" {
+				raw.split_once("?q=").map_or(raw.as_str(), |(file, _)| file)
+			} else {
+				raw
+			};
+			Some(path_href(file, p.str("href"), p.arr("meta")))
 		},
 		_ => None,
 	};

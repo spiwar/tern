@@ -52,10 +52,11 @@
 :host(.warm:not(.closing)) {
 	animation: none;
 }
-/* a label wraps between words and never shrinks below its longest one (a word breaks only when it
-   alone overflows the tooltip) */
+/* a label wraps between words; its longest one still sizes the tooltip, so a word (a path) breaks
+   only when it alone overflows the tooltip's max width */
 :host .tt-lbl,
 :host::part(label) {
+	min-width: 0;
 	overflow-wrap: break-word;
 }
 :host(.rows) {

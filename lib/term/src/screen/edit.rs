@@ -165,7 +165,11 @@ impl Screen {
 			.vt
 			.tabs
 			.get(x + 1..)
-			.and_then(|tabs| tabs.iter().position(|&stop| stop))
+			.and_then(|tabs| {
+				// SAFETY: `bool` is layout-identical to `u8` with values `0` / `1`.
+				let raw = unsafe { std::slice::from_raw_parts(tabs.as_ptr().cast::<u8>(), tabs.len()) };
+				memchr::memchr(1, raw)
+			})
 			.map_or(self.cols - 1, |at| x + 1 + at);
 		if literal_output {
 			// At the last column a blank HT still has one column to occupy.
@@ -375,20 +379,35 @@ impl Screen {
 	/// INDEX/IND/LF: moves down a row, scrolling at the bottom margin.
 	pub(super) fn index(&mut self) {
 		if self.cursor.row == self.vt.bottom {
-			if self.alt_screen()
-				&& self.vt.top == 0
+			if self.vt.top == 0
 				&& self.vt.bottom + 1 == self.rows
 				&& !self.scroll.blocks
 				&& matches!(self.selection, SelectionState::None)
 			{
-				// A full-screen alternate-buffer index just recycles its first
-				// row at the back. There's no history or selection to move.
-				if self.gfx.alt.has_any_images() {
-					self.graphics_scroll(-1, self.vt.top, self.vt.bottom);
+				if self.alt_screen() {
+					// A full-screen alternate-buffer index just recycles its first
+					// row at the back. There's no history or selection to move.
+					if self.gfx.alt.has_any_images() {
+						self.graphics_scroll(-1, self.vt.top, self.vt.bottom);
+					}
+					self.grid[0].reset(self.cols);
+					self.grid.rotate_left(1);
+					self.scroll.relined += 1;
+				} else {
+					// Fast path for full-screen main-screen streaming scroll.
+					if self.gfx.main.has_any_images() {
+						self.graphics_scroll(-1, self.vt.top, self.vt.bottom);
+					}
+					self.scroll.relined += 1;
+					let blank = self
+						.scroll
+						.history
+						.spare(self.cols)
+						.unwrap_or_else(|| Line::blank(self.cols, Color::Default));
+					let old = self.grid.pop_front().expect("non-empty grid");
+					self.grid.push_back(blank);
+					self.push_history(old);
 				}
-				self.grid[0].reset(self.cols);
-				self.grid.rotate_left(1);
-				self.scroll.relined += 1;
 			} else {
 				self.graphics_scroll(-1, self.vt.top, self.vt.bottom);
 				self.index_up(self.vt.top, self.vt.bottom, 1, true);

@@ -113,15 +113,16 @@ def _other_key(code: int, mods: tuple[bool, bool, bool, bool]) -> Key | None:
         return Key("space", text, ctrl=ctrl, alt=alt, shift=shift, meta=meta)
     if code < 32 or 0x7F <= code < 0xA0 or code > 0x10FFFF:
         return None
-    if 0xD800 <= code <= 0xDFFF or 57344 <= code <= 63743:
+    if 0xD800 <= code <= 0xDFFF or 57344 <= code <= 57454:
         return None
     ch = chr(code)
     lower = ch.lower()
     shift = shift or ch != lower
+    name = lower if len(lower) == 1 else ch
     if ctrl or alt or meta:
-        return Key(lower, ctrl=ctrl, alt=alt, shift=shift, meta=meta)
+        return Key(name, ctrl=ctrl, alt=alt, shift=shift, meta=meta)
     text = ch.upper() if shift else ch
-    return Key(lower, text, shift=shift)
+    return Key(name, text, shift=shift)
 
 
 def _csi(seq: str) -> Key | None:
@@ -182,7 +183,7 @@ def _kitty(params: list[str]) -> Key | None:
         return Key(f"f{code - 57376 + 13}", ctrl=ctrl, alt=alt, shift=shift, meta=meta)
     text = _KEYPAD_TEXT.get(code)
     if text is None:
-        if 57344 <= code <= 63743 or code < 32 or code > 0x10FFFF:
+        if 57344 <= code <= 57454 or code < 32 or code > 0x10FFFF:
             return None
         ch = chr(code)
         text = chr(shifted) if shift and shifted else (ch.upper() if shift else ch)
@@ -274,15 +275,21 @@ class KeyDecoder:
         if nxt == 0x4F:  # SS3
             if i + 2 >= n:
                 return (None, n - i) if final else (None, 0)
-            name = _CSI_LETTER.get(chr(buf[i + 2]))
+            ch = chr(buf[i + 2])
+            name = "enter" if ch == "M" else _CSI_LETTER.get(ch)
             return (Key(name) if name else None), 3
         if nxt == 0x1B:
             if i + 2 >= n:
                 return (Key("escape", alt=True), 2) if final else (None, 0)
             if buf[i + 2] in (0x5B, 0x4F):
-                key, used = self._one(buf, i + 1, final)
+                # One non-final call decodes a complete sequence once. On flush a
+                # bare introducer is Alt+Escape and a literal `[`/`O`; a sequence
+                # cut in its parameters is dropped, not typed.
+                key, used = self._one(buf, i + 1, False)
                 if used == 0:
-                    return None, 0
+                    if not final:
+                        return None, 0
+                    return (Key("escape", alt=True), 2) if n == i + 3 else (None, n - i)
                 return (_with_alt(key) if key is not None else None), used + 1
             return Key("escape", alt=True), 2
         key, used = _plain(buf, i + 1, final)

@@ -150,7 +150,8 @@ pub struct AnchorGeometry {
 	pub reference:   Rect,
 	/// Side used after fitting.
 	pub side:        Side,
-	/// Whether it stands on the requested joined edge.
+	/// Whether it stands on the requested joined edge; for
+	/// [`AnchorSizing::EndAt`], whether any of its foot lies over that surface.
 	pub joined:      bool,
 	/// Whether the box's height was constrained below its natural height to
 	/// fit its room: the content is clipped, so a scrolling surface can

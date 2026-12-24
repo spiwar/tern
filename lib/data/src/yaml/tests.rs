@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use serde_json::json;
 
 use super::{edit, parse};
@@ -356,6 +358,418 @@ fn errors_recover() {
 
 	errors("a: b: c\n");
 	errors("- a\nb: 1\n");
+}
+
+/// How many errors `tree` has for collections nesting past the limit, and
+/// how deep its deepest node sits.
+fn nesting(tree: &Tree) -> (usize, usize) {
+	let too_deep = tree
+		.errors
+		.iter()
+		.filter(|e| e.message == "collections nest too deep")
+		.count();
+	let deepest = tree.ids().map(|id| tree.depth(id)).max().unwrap_or(0);
+	(too_deep, deepest)
+}
+
+/// `levels` block mappings nested by indentation, explicit `? k` keys and
+/// anchored values taking turns, the deepest holding `v`; then a root
+/// member `after: 1`.
+fn block_maps(levels: usize) -> String {
+	let mut text = String::new();
+	for i in 0..levels {
+		let pad = " ".repeat(i);
+		if i % 2 == 0 {
+			let _ = writeln!(text, "{pad}k: &a{i}");
+		} else {
+			let _ = write!(text, "{pad}? k\n{pad}:\n");
+		}
+	}
+	let _ = write!(text, "{}v\nafter: 1\n", " ".repeat(levels));
+	text
+}
+
+/// A stream whose first document nests `block` lines of `- kN:` (a sequence
+/// and a mapping each), then an item holding `flow` levels of `[a: …]` (a
+/// sequence and an implicit mapping each) around `x`; the second document
+/// is `- after`. `x` sits `2 + 2 × (block + flow)` deep.
+fn mixed(block: usize, flow: usize) -> String {
+	let mut text = String::from("---\n");
+	for i in 0..block {
+		let _ = writeln!(text, "{}- k{i}:", " ".repeat(2 * i));
+	}
+	let _ = write!(
+		text,
+		"{}- {}x{}\n---\n- after\n",
+		" ".repeat(2 * block),
+		"[a: ".repeat(flow),
+		"]".repeat(flow)
+	);
+	text
+}
+
+#[test]
+fn deep_flow_sequences_stop_at_the_depth_limit() {
+	let max = parse::MAX_DEPTH;
+	let tree = parse(&"[".repeat(12_000));
+	assert_eq!(nesting(&tree), (1, max));
+	let deep = tree
+		.errors
+		.iter()
+		.find(|e| e.message == "collections nest too deep")
+		.unwrap();
+	assert_eq!(deep.span, max..max + 1);
+	assert_eq!(tree.len(), max + 1);
+
+	let closed = format!("{}1{}", "[".repeat(12_000), "]".repeat(12_000));
+	let tree = parse(&closed);
+	assert_eq!(tree.errors.len(), 1, "{:?}", tree.errors.first());
+	assert_eq!(nesting(&tree), (1, max));
+
+	let tree = parse(&format!("a: {}\nb: 1\n", "[".repeat(12_000)));
+	assert_eq!(nesting(&tree).0, 1);
+	assert_eq!(tree.to_json(at(&tree, "b")), json!(1));
+}
+
+#[test]
+fn deep_flow_mappings_stop_at_the_depth_limit() {
+	let max = parse::MAX_DEPTH;
+	let tree = parse(&"{a: ".repeat(6_000));
+	assert_eq!(nesting(&tree), (1, max));
+	let deep = tree
+		.errors
+		.iter()
+		.find(|e| e.message == "collections nest too deep")
+		.unwrap();
+	assert_eq!(deep.span, 4 * max..4 * max + 1);
+
+	let closed = format!("{}1{}\n", "{a: ".repeat(6_000), "}".repeat(6_000));
+	let tree = parse(&closed);
+	assert_eq!(tree.errors.len(), 1);
+	assert_eq!(nesting(&tree), (1, max));
+	let mut json = tree.to_json(NodeId::ROOT);
+	for _ in 0..max - 1 {
+		json = json["a"].take();
+	}
+	assert_eq!(json, json!({"a": null}));
+}
+
+#[test]
+fn deep_compact_block_sequences_stop_at_the_depth_limit() {
+	let max = parse::MAX_DEPTH;
+	let tree = parse(&"- ".repeat(12_000));
+	assert_eq!(nesting(&tree), (1, max));
+	assert_eq!(tree.errors[0].span.start, 2 * max);
+
+	let text = format!("{}x\n{}- deeper\n- after\n", "- ".repeat(12_000), " ".repeat(2 * max + 4));
+	let tree = parse(&text);
+	assert_eq!(tree.errors.len(), 1);
+	assert_eq!(nesting(&tree), (1, max));
+	let items = &tree.root().children;
+	assert_eq!(items.len(), 2);
+	assert_eq!(tree.node(items[1]).value, Value::Str("after".into()));
+}
+
+#[test]
+fn deep_block_mappings_stop_at_the_depth_limit() {
+	let max = parse::MAX_DEPTH;
+	let tree = parse(&block_maps(2_000));
+	assert_eq!(tree.errors.len(), 1, "{:?}", tree.errors);
+	assert_eq!(nesting(&tree), (1, max));
+	assert_eq!(tree.to_json(at(&tree, "after")), json!(1));
+
+	// Sequences at their key's column: skipping the one past the limit
+	// takes its later items too, which sit at that same column.
+	let mut text = String::new();
+	for i in 0..100 {
+		let _ = writeln!(text, "{}- k{i}:", " ".repeat(2 * i));
+	}
+	let _ = write!(text, "{}- sibling\n- after\n", " ".repeat(2 * 64));
+	let tree = parse(&text);
+	assert_eq!(tree.errors.len(), 1, "{:?}", tree.errors);
+	assert_eq!(tree.errors[0].span.start, text.find("- k64:").unwrap());
+	assert_eq!(nesting(&tree), (1, max));
+	assert_eq!(tree.to_json(tree.root().children[1]), json!("after"));
+}
+
+#[test]
+fn deep_mixed_block_and_flow_stop_at_the_depth_limit() {
+	let max = parse::MAX_DEPTH;
+	let tree = parse(&mixed(40, 40));
+	assert!(tree.stream);
+	assert_eq!(tree.errors.len(), 1, "{:?}", tree.errors);
+	assert_eq!(nesting(&tree), (1, max));
+	let docs = &tree.root().children;
+	assert_eq!(docs.len(), 2);
+	assert_eq!(tree.to_json(docs[1]), json!(["after"]));
+
+	let tree = parse(&mixed(2_000, 0));
+	assert_eq!(nesting(&tree), (1, max));
+	assert_eq!(tree.to_json(tree.root().children[1]), json!(["after"]));
+}
+
+#[test]
+fn nesting_up_to_the_depth_limit_parses() {
+	let max = parse::MAX_DEPTH;
+	let seqs = |k: usize| format!("{}1{}", "[".repeat(k), "]".repeat(k));
+	let maps = |k: usize| format!("{}1{}", "{a: ".repeat(k), "}".repeat(k));
+	let items = |k: usize| format!("{}x\n", "- ".repeat(k));
+	// Each pair nests `max` collections, then more.
+	let cases = [
+		(seqs(max), seqs(max + 1)),
+		(maps(max), maps(max + 1)),
+		(items(max), items(max + 1)),
+		(block_maps(max), block_maps(max + 1)),
+		(mixed(31, 32), mixed(31, 33)),
+		(mixed(63, 0), mixed(64, 0)),
+	];
+	for (at_limit, past) in &cases {
+		let tree = clean(at_limit);
+		assert_eq!(nesting(&tree).1, max, "{at_limit}");
+		let tree = parse(past);
+		assert_eq!(tree.errors.len(), 1, "{past}");
+		assert_eq!(nesting(&tree), (1, max), "{past}");
+	}
+}
+
+/// The messages of `tree`'s errors.
+fn messages(tree: &Tree) -> Vec<&str> {
+	tree.errors.iter().map(|e| e.message.as_str()).collect()
+}
+
+#[test]
+fn skipped_flow_collections_read_quoted_scalars() {
+	let max = parse::MAX_DEPTH;
+	// Properties before a quoted scalar holding the close.
+	for props in ["&a", "!t", "&a !<tag:yaml.org,2002:str>"] {
+		let text = format!("{}[{props} \"x]y\", 'z]']\n- after\n", "- ".repeat(max));
+		let tree = parse(&text);
+		assert_eq!(messages(&tree), ["collections nest too deep"], "{props}");
+		assert_eq!(tree.to_json(tree.root().children[1]), json!("after"), "{props}");
+	}
+
+	// Flow maps nested to the limit around a skipped one holding a
+	// multi-line quoted key with a close in it, then a shallow sibling.
+	let maps =
+		|key: &str| format!("{}{{{key}: 1}}, b: keep{}\n", "{a: ".repeat(max), "}".repeat(max));
+	let keys = [
+		"\"line1\n  line}2\"",
+		"\"es\\\"caped}\n  \\\"]\\\n  , \"",
+		"'line1\n\n  line}2'",
+		"'it''s}\n  ''#]'",
+		"&k\n  \"x}\"",
+		"\"a\":\"b}\n  ]\", c",
+	];
+	for key in keys {
+		let tree = parse(&maps(key));
+		assert_eq!(messages(&tree), ["collections nest too deep"], "{key}");
+		let mut json = tree.to_json(NodeId::ROOT);
+		for _ in 0..max - 1 {
+			json = json["a"].take();
+		}
+		assert_eq!(json, json!({"a": null, "b": "keep"}), "{key}");
+	}
+
+	// A pair in a flow sequence at the limit, skipped as one entry.
+	for value in ["\"l1\n  ]l2\"", "'l1''\n  ]l2'"] {
+		let text = format!("{}k: {value}, keep{}\n", "[".repeat(max), "]".repeat(max));
+		let tree = parse(&text);
+		assert_eq!(messages(&tree), ["collections nest too deep"], "{value}");
+		let mut json = tree.to_json(NodeId::ROOT);
+		for _ in 0..max - 1 {
+			json = json[0].take();
+		}
+		assert_eq!(json, json!([null, "keep"]), "{value}");
+	}
+
+	// A quoted scalar that a later line cannot continue ends the skip there.
+	let tree = parse(&format!("k: {}\"x]\nnext: 1\n", "[".repeat(max)));
+	assert_eq!(nesting(&tree).0, 1);
+	assert_eq!(tree.to_json(at(&tree, "next")), json!(1));
+}
+
+/// The texts of the comments leading the node at `path`.
+fn leading(tree: &Tree, path: &str) -> Vec<String> {
+	let comments = &tree.node(at(tree, path)).comments.before;
+	comments.iter().map(|c| c.text.clone()).collect()
+}
+
+/// Parses `body`, lines holding one block collection with `{p}` marking its
+/// indentation, both as the value of `k0:` and under `MAX_DEPTH` mappings
+/// `kN:` nested by indentation (its collection the first past the limit),
+/// each followed by a root member `after: 1`. The shallow text must parse
+/// cleanly; the deep one gives just the too-deep error and reads the same
+/// but for that collection, now null, including `after`'s leading
+/// comments. Returns the deep tree.
+fn skips_block_like_shallow(body: &str) -> Tree {
+	let max = parse::MAX_DEPTH;
+	let nl = if body.contains('\r') { "\r\n" } else { "\n" };
+	let shallow = clean(&format!("k0:{nl}{}after: 1{nl}", body.replace("{p}", " ")));
+	let mut text = String::new();
+	for i in 0..max {
+		let _ = write!(text, "{}k{i}:{nl}", " ".repeat(i));
+	}
+	let _ = write!(text, "{}after: 1{nl}", body.replace("{p}", &" ".repeat(max)));
+	let tree = parse(&text);
+	assert_eq!(messages(&tree), ["collections nest too deep"], "{body:?}");
+	let mut skipped = serde_json::Value::Null;
+	for i in (1..max).rev() {
+		skipped = json!({ format!("k{i}"): skipped });
+	}
+	let mut expected = shallow.to_json(NodeId::ROOT);
+	expected["k0"] = skipped;
+	assert_eq!(tree.to_json(NodeId::ROOT), expected, "{body:?}");
+	assert_eq!(leading(&tree, "after"), leading(&shallow, "after"), "{body:?}");
+	tree
+}
+
+/// Parses `body`, the entries of a flow mapping whose first value is a
+/// collection, both in `{a: …}` and in `MAX_DEPTH` such mappings nested
+/// through `a` (that collection the first past the limit). The shallow
+/// text must parse cleanly; the deep one gives just the too-deep error and
+/// reads the same but for that collection, now null.
+fn skips_flow_like_shallow(body: &str) {
+	let max = parse::MAX_DEPTH;
+	let mut expected = clean(&format!("{{a: {body}}}")).to_json(NodeId::ROOT);
+	expected["a"] = serde_json::Value::Null;
+	for _ in 1..max {
+		expected = json!({ "a": expected });
+	}
+	let tree = parse(&format!("{}{body}{}", "{a: ".repeat(max), "}".repeat(max)));
+	assert_eq!(messages(&tree), ["collections nest too deep"], "{body:?}");
+	assert_eq!(tree.to_json(NodeId::ROOT), expected, "{body:?}");
+}
+
+#[test]
+fn skipped_block_collections_run_through_comments_at_any_column() {
+	for body in
+		["{p}deep: 1\n# comment\n{p}deep2: 2\n", "{p}deep: 1\n  # it's ] \" {\n{p}deep2: 2\n"]
+	{
+		skips_block_like_shallow(body);
+	}
+	// A comment line after the block still leads the next member.
+	let tree = skips_block_like_shallow("{p}deep: 1\n# comment\n{p}deep2: 2\n# lead\n");
+	assert_eq!(leading(&tree, "after"), ["lead"]);
+}
+
+#[test]
+fn skipped_block_collections_run_through_flow_continuations() {
+	for body in [
+		"{p}deep: [1,\n]\n",
+		"{p}deep: {a: 1\n}\n",
+		"{p}deep: [1\n, 2]\n",
+		"{p}deep: {a: 1\n, b: 2}\n{p}deep2: 3\n",
+		"{p}deep: [1, [2,\n], {a: 3\n}\n]\n",
+	] {
+		skips_block_like_shallow(body);
+	}
+}
+
+#[test]
+fn skipped_flow_collections_find_comments_where_the_parser_does() {
+	for body in [
+		// After `,`, `[`, `{`, a closing quote, `]`, `}` and a `:` value
+		// indicator, each comment holding a close that must not count.
+		"{k: [1,# comment ]\n  \"x}\"]\n}, b: keep",
+		"{k: [# c ]\n  1]}, b: keep",
+		"{# c }\n  k: 1}, b: keep",
+		"{k: [\"x\"# ]\n  ]}, b: keep",
+		"{k: [1]# }\n}, b: keep",
+		"[{k: 1}# ]\n], b: keep",
+		"{\"k\":# }\n  1}, b: keep",
+		// `#` inside a plain scalar starts no comment.
+		"[a#b], b: keep",
+		"[a#], b: keep",
+		"{a: 1, k:#c}, b: keep",
+		"{k: v#}, b: keep",
+	] {
+		skips_flow_like_shallow(body);
+	}
+}
+
+#[test]
+fn skipped_flow_entries_span_the_entry_alone() {
+	let max = parse::MAX_DEPTH;
+	for tail in ["\n, keep", " # note\n  , keep", "  \n\n, keep"] {
+		let shallow = format!("[k: 1{tail}]");
+		let tree = clean(&shallow);
+		assert_eq!(&shallow[tree.node(at(&tree, "0")).span.clone()], "k: 1", "{tail:?}");
+
+		let text = format!("{}k: 1{tail}{}", "[".repeat(max), "]".repeat(max));
+		let tree = parse(&text);
+		assert_eq!(messages(&tree), ["collections nest too deep"], "{tail:?}");
+		let skipped = tree.node(at(&tree, &"0/".repeat(max)));
+		assert_eq!(skipped.value, Value::Null, "{tail:?}");
+		assert_eq!(&text[skipped.span.clone()], "k: 1", "{tail:?}");
+	}
+}
+
+#[test]
+fn skipped_collections_read_scalars_tags_and_empty_nodes() {
+	for body in [
+		// An escaped backslash just before the closing quote.
+		"[\"x\\\\\"], b: keep",
+		"{k: \"x\\\\\"}, b: keep",
+		// CRLF line breaks in a quoted scalar and between entries.
+		"{k: \"l1\r\n  ]l2\",\r\n  m: [1,\r\n  2]}, b: keep",
+		"['l1\r\n\r\n  }l2'\r\n  , x], b: keep",
+		// Quotes inside plain scalars.
+		"[don't], b: keep",
+		"[a\"b], b: keep",
+		"{k: don't, m: a\"b}, b: keep",
+		// Comments holding quotes and brackets.
+		"[1, # it's ] \"\n  2], b: keep",
+		"{k: 1 # \"}\n  , m: '#'}, b: keep",
+		// Verbatim tags before flow collections.
+		"[!<tag:yaml.org,2002:seq> [a, \"]\"]], b: keep",
+		"{k: !<tag:yaml.org,2002:map> {x: '}'}}, b: keep",
+		// Empty nodes.
+		"{a: , b: }, b: keep",
+		"[k: , keep], b: keep",
+	] {
+		skips_flow_like_shallow(body);
+	}
+
+	for body in [
+		"{p}deep: [\"x\\\\\"]\n",
+		"{p}deep: \"x\\\\\"\n{p}deep2: [1]\n",
+		"{p}deep: \"l1\r\n{p}  ]l2\"\r\n{p}deep2: [1,\r\n]\r\n",
+		"{p}deep: don't\n{p}deep2: a\"b\n",
+		"{p}deep: [don't, a\"b]\n",
+		"{p}deep: [1, # it's ] \"\n{p}  2]\n# it's \" [\n{p}deep2: 1\n",
+		"{p}deep: !<tag:yaml.org,2002:seq> [a, \"]\"]\n",
+		"{p}- \n{p}- x\n",
+		"{p}key:\n{p}key2:\n",
+		// Block scalar bodies are text, brackets, quotes and `#` alike.
+		"{p}deep: |\n{p}  [x\n{p}  # not a comment\n{p}  \"y\n\n{p}deep2: 2\n",
+		"{p}deep: >-2\n{p}    {x\n{p}  # not a comment ]\n{p}deep2: [1,\n]\n",
+	] {
+		skips_block_like_shallow(body);
+	}
+}
+
+#[test]
+fn skipped_block_keys_take_their_column_at_their_properties() {
+	for body in [
+		"{p}&a deep: [1,\n{p} 2,\n]\n",
+		"{p}!t deep: [1,\n{p} 2,\n]\n",
+		"{p}&a !t deep: [1,\n{p} 2,\n]\n",
+		"{p}&a deep: |\n{p}  x\n{p}  # note\n",
+		"{p}deep: 1\n{p}&a deep2: [1,\n{p} 2,\n]\n",
+		// An item whose node starts the next line.
+		"{p}- \n{p}  &a k: [1,\n{p}   2,\n]\n",
+		"{p}- \n{p}  &a k: |\n{p}    x\n{p}    # note\n",
+	] {
+		skips_block_like_shallow(body);
+	}
+}
+
+#[test]
+fn skipped_compact_keys_take_their_column_past_their_properties() {
+	// After `- ` on the line, the properties come before the key's column.
+	skips_block_like_shallow("{p}- &a k: [1,\n{p}      2,\n]\n");
+	let tree = skips_block_like_shallow("{p}- &a k: |2\n{p}       x\n{p}     # note\n");
+	assert_eq!(leading(&tree, "after"), ["note"]);
 }
 
 #[test]

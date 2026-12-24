@@ -197,10 +197,8 @@ impl SearchSnapshot {
 			}
 			match page {
 				SnapshotPage::Packed { bytes, codec, skip } => {
-					let lines = codec
-						.decompress(bytes)
+					let lines = pack::decode_packed(*codec, bytes)
 						.ok()
-						.and_then(|raw| pack::decode_lines(&raw).ok())
 						.filter(|lines| lines.len() == PAGE)
 						.unwrap_or_else(|| vec![Line::default(); PAGE]);
 					for line in lines.iter().skip(*skip) {

@@ -25,6 +25,9 @@ func TestModifyOtherKeysSequences(t *testing.T) {
 		{"shift a types A", "\x1b[27;2;97~", []Key{{Name: "a", Text: "A", Shift: true}}},
 		{"shift space", "\x1b[27;2;32~", []Key{{Name: "space", Text: " ", Shift: true}}},
 		{"between letters", "a\x1b[27;5;13~b", []Key{{Name: "a", Text: "a"}, {Name: "enter", Ctrl: true}, {Name: "b", Text: "b"}}},
+		{"modify other powerline private use", "\x1b[27;5;57504~", []Key{{Name: "\ue0a0", Ctrl: true}}},
+		{"modify other alt private use", "\x1b[27;3;57504~", []Key{{Name: "\ue0a0", Alt: true}}},
+		{"modify other top private use", "\x1b[27;5;63743~", []Key{{Name: "\uf8ff", Ctrl: true}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -55,6 +58,7 @@ func TestModifyOtherKeysDropsReleasesAndInvalidCodes(t *testing.T) {
 		"\x1b[27;5;55296~",
 		"\x1b[27;5;1114112~",
 		"\x1b[27;5;57358~",
+		"\x1b[27;5;57454~",
 	} {
 		var d KeyDecoder
 		got := d.Feed([]byte(input))

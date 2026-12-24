@@ -42,6 +42,11 @@
 //! import — carried to the window in the block ([`Startup`]) and done
 //! there once the database opened.
 //!
+//! A program that launches `tern open` passes its `xdg_activation` token in
+//! `XDG_ACTIVATION_TOKEN`. The request carries it, and the window that takes
+//! the request raises itself with it once a file opened (never for
+//! `--preview`). A request without one moves no focus between windows.
+//!
 //! `tern download PATH…` and `tern upload [DIR]` ([`transfer`]) ride the
 //! same routes, as iTerm2's `it2dl` and `it2ul` do: run in a pane of a
 //! remote host, they have the window showing that pane download the files
@@ -167,26 +172,30 @@ pub enum Place {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
 	/// The files.
-	pub files:    Vec<Target>,
+	pub files:            Vec<Target>,
 	/// Where they open.
 	#[serde(default)]
-	pub place:    Place,
+	pub place:            Place,
 	/// The pane `tern open` runs in (they open beside it).
 	#[serde(default)]
-	pub pane:     Option<u64>,
+	pub pane:             Option<u64>,
 	/// Answer again once every block closed.
 	#[serde(default)]
-	pub wait:     bool,
+	pub wait:             bool,
 	/// A database `tern db` opens (`files` is empty then).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub database: Option<Database>,
+	pub database:         Option<Database>,
 	/// A developer crash of `pane`'s surface view (`files` is empty then).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub crash:    Option<String>,
+	pub crash:            Option<String>,
 	/// A transfer between the window's machine and `pane`'s host (`files`
 	/// is empty then).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub transfer: Option<Transfer>,
+	pub transfer:         Option<Transfer>,
+	/// The launcher's `xdg_activation` token (`XDG_ACTIVATION_TOKEN`), with
+	/// which the window may raise itself.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub activation_token: Option<String>,
 }
 
 /// What `tern download` or `tern upload` asks the window showing its pane.
@@ -552,6 +561,13 @@ impl Drop for Listener {
 	}
 }
 
+/// The token of whoever launched this process to raise a window with.
+fn activation_token() -> Option<String> {
+	std::env::var("XDG_ACTIVATION_TOKEN")
+		.ok()
+		.filter(|t| !t.is_empty())
+}
+
 /// Opens `files` as `place` says in the Tern this process runs under
 /// (see the [module docs](self)); with `wait`, returns once every block
 /// closed.
@@ -576,6 +592,7 @@ pub fn open(
 			database: None,
 			crash: None,
 			transfer: None,
+			activation_token: activation_token(),
 		};
 		return in_window(Path::new(&socket), &request);
 	}
@@ -588,6 +605,7 @@ pub fn open(
 		database: None,
 		crash: None,
 		transfer: None,
+		activation_token: activation_token(),
 	};
 	if let Some(opened) = relayed(&script, &request)? {
 		return Ok(opened);
@@ -630,13 +648,16 @@ pub fn crash_pane() -> io::Result<()> {
 		)
 	})?;
 	let request = Request {
-		files:    Vec::new(),
-		place:    Place::Default,
-		pane:     Some(pane),
-		wait:     false,
-		database: None,
-		crash:    Some(stencil_i18n::tr!("daemon.open.developer_triggered_pane_crash").into_owned()),
-		transfer: None,
+		files:            Vec::new(),
+		place:            Place::Default,
+		pane:             Some(pane),
+		wait:             false,
+		database:         None,
+		crash:            Some(
+			stencil_i18n::tr!("daemon.open.developer_triggered_pane_crash").into_owned(),
+		),
+		transfer:         None,
+		activation_token: None,
 	};
 	let opened = if let Some(socket) = window {
 		in_window(Path::new(&socket), &request)?
@@ -714,6 +735,7 @@ pub fn transfer(transfer: Transfer) -> io::Result<Vec<String>> {
 		database: None,
 		crash: None,
 		transfer: Some(transfer.clone()),
+		activation_token: None,
 	};
 	if let Some(socket) = set(WINDOW_SOCKET_ENV) {
 		let pane = set(WINDOW_PANE_ENV).and_then(|p| p.to_str()?.parse().ok());
@@ -773,6 +795,7 @@ pub fn open_database(db: &Database, place: Place, window: Option<&str>) -> io::R
 			database: Some(db.clone()),
 			crash: None,
 			transfer: None,
+			activation_token: activation_token(),
 		};
 		return in_window(Path::new(&socket), &request);
 	}
@@ -983,15 +1006,16 @@ mod tests {
 	#[test]
 	fn a_transfer_request_round_trips_as_json() {
 		let request = Request {
-			files:    Vec::new(),
-			place:    Place::Default,
-			pane:     Some(4),
-			wait:     false,
-			database: None,
-			crash:    None,
-			transfer: Some(Transfer::Download {
+			files:            Vec::new(),
+			place:            Place::Default,
+			pane:             Some(4),
+			wait:             false,
+			database:         None,
+			crash:            None,
+			transfer:         Some(Transfer::Download {
 				files: vec![Remote { path: String::from("/srv/logs"), dir: true }],
 			}),
+			activation_token: None,
 		};
 		let json = serde_json::to_value(&request).expect("encoded");
 		assert_eq!(
@@ -1003,6 +1027,11 @@ mod tests {
 		let upload = serde_json::from_value::<Request>(upload).expect("decoded");
 		assert_eq!(upload.transfer, Some(Transfer::Upload { dir: String::from("/srv") }));
 		assert!(upload.files.is_empty());
+		assert_eq!(upload.activation_token, None, "a request without a token is accepted");
+
+		let request = Request { activation_token: Some(String::from("kwin-1")), ..request };
+		let json = serde_json::to_string(&request).expect("encoded");
+		assert_eq!(serde_json::from_str::<Request>(&json).expect("decoded"), request);
 	}
 
 	#[tokio::test]

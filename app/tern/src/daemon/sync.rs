@@ -205,6 +205,7 @@ mod tests {
 			top: 0,
 			more: false,
 			generation: 0,
+			request: 0,
 		}
 	}
 

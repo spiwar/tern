@@ -107,6 +107,60 @@ fn glyph_pages_follow_ink_and_regrow_after_release() {
 	assert_eq!(renderer.memory(0).glyphs, page * 5);
 }
 
+/// The first page starts with its top rows alone and grows in place, before
+/// any other page is added: glyphs placed while it was short, and a
+/// retained canvas drawing them, keep their pixels.
+#[cfg_attr(not(target_os = "macos"), test)]
+fn a_short_first_page_grows_in_place() {
+	let gpu = test_gpu::device().expect("GPU device");
+	let geometry = AtlasGeometry { page: 512, mono_pages: 2, color_pages: 1 };
+	let mut renderer = Renderer::with_atlas_geometry(&gpu, geometry);
+	let run = |glyphs: &[GlyphInstance]| {
+		let mut scene = Scene::new(Rgba8::TRANSPARENT);
+		scene.glyphs(glyphs, &Paint::Solid(Rgba::new(1.0, 0.0, 0.0, 1.0)));
+		scene
+	};
+	let first: Vec<_> = (0..4)
+		.map(|glyph| GlyphInstance { key: key(0, glyph), x: (4 + glyph * 10) as f32, y: 8.0 })
+		.collect();
+	let area = Rect::new(0.0, 0.0, 48.0, 12.0);
+	let kept = Arc::new(Fragment {
+		id:      FragmentId::next(),
+		version: 1,
+		size:    Size::new(48.0, 12.0),
+		origin:  stencil_math::Vec2::ZERO,
+		scene:   run(&first),
+	});
+	let mut shown = Scene::new(Rgba8::TRANSPARENT);
+	shown.fragment(area, &kept);
+	let mut draw = |scene: &Scene| {
+		let image = renderer.render_to_image(&gpu, scene, &mut Glyphs, 48, 12, 1.0, Rgba::WHITE);
+		(image.pixels, renderer.memory(0).glyphs)
+	};
+	let whole = 512 * 512;
+	let (before, bytes) = draw(&shown);
+	// Direct3D 11 starts with whole pages.
+	let short = gpu.api() != stencil_gfx::gpu::Api::Direct3D11;
+	let initial = if short { whole / 2 } else { whole };
+	assert_eq!(bytes, initial + initial * 4, "half a page of each format");
+	// A8 glyphs of new fonts until the page, then a second one, is needed.
+	let mut sizes = vec![bytes];
+	for batch in 0..16 {
+		let glyphs: Vec<_> = (0..400)
+			.map(|i| GlyphInstance { key: key(1 + batch * 400 + i, 0), x: 4.0, y: 8.0 })
+			.collect();
+		let (_, bytes) = draw(&run(&glyphs));
+		if sizes.last() != Some(&bytes) {
+			sizes.push(bytes);
+			assert_eq!(draw(&shown).0, before, "retained, after growing to {bytes} bytes");
+			assert_eq!(draw(&run(&first)).0, before, "drawn again");
+		}
+	}
+	let color = initial * 4;
+	let grown = [initial + color, whole + color, 2 * whole + color];
+	assert_eq!(sizes, grown[usize::from(!short)..]);
+}
+
 #[cfg_attr(not(target_os = "macos"), test)]
 fn cached_and_redrawn_glyphs_survive_font_and_atlas_churn() {
 	let gpu = test_gpu::device().expect("Metal device");
@@ -280,6 +334,7 @@ fn assert_row(image: &Image, frame: u32, row: u32, face: u32, dx: u32) {
 
 test_gpu::batch!(shared_device_regressions:
 	glyph_pages_follow_ink_and_regrow_after_release,
+	a_short_first_page_grows_in_place,
 	cached_and_redrawn_glyphs_survive_font_and_atlas_churn,
 	reused_glyph_runs_follow_their_evicted_glyphs,
 	one_glyph_batch_spans_fragments_and_root_without_changing_pixels,

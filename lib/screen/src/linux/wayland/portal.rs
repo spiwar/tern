@@ -40,7 +40,12 @@ use zbus::{
 	message::{Flags, Type as MessageType},
 };
 
-use super::{DEVICE_KEYBOARD, DEVICE_POINTER, Status, Target, chores::Chore, options};
+use super::{
+	DEVICE_KEYBOARD, DEVICE_POINTER, Status, Target,
+	chores::Chore,
+	options,
+	restore::{RESTORES, Slot},
+};
 use crate::{Failure, FailureKind, proto::SessionEnv};
 
 /// The longest the host's sharing dialog may stay unanswered.
@@ -174,6 +179,10 @@ pub struct Portal {
 	status:    Arc<Status>,
 	/// The signal thread, until [`Portal::shutdown`].
 	signals:   Mutex<Option<JoinHandle<()>>>,
+	/// Where restore tokens are kept ([`token_dir`]).
+	tokens:    Option<PathBuf>,
+	/// The restore that must finish before this connection closes.
+	restore:   Slot,
 }
 
 impl Portal {
@@ -218,7 +227,16 @@ impl Portal {
 				)
 			})?;
 		let signals = Mutex::new(Some(signals));
-		Ok(Self { conn, sender, responses, session, status, signals })
+		Ok(Self {
+			conn,
+			sender,
+			responses,
+			session,
+			status,
+			signals,
+			tokens: token_dir(),
+			restore: Slot::default(),
+		})
 	}
 
 	/// What the portal offers a session sharing `target`.
@@ -282,17 +300,26 @@ impl Portal {
 			SCREEN_CAST
 		};
 		let persist = remote.map_or(plan.screen_cast >= 4, |version| version >= 2);
-		let file = persist
-			.then(|| token_path(plan.target, remote.is_none() && plan.remote()))
-			.flatten();
-		let (started, (path, stream, clipboard)) = with_restore(file.as_deref(), |restore| {
-			// A rejected selection cannot be repeated on the same session.
-			self.abandon();
-			let path = self.create_session(main)?;
-			let (started, clipboard) = self.select_and_start(plan, remote, &path, restore)?;
-			let stream = plan.target.stream(&started)?;
-			Ok((started, (path, stream, clipboard)))
-		})?;
+		let file = self
+			.tokens
+			.as_deref()
+			.filter(|_| persist)
+			.map(|dir| dir.join(token_name(plan.target, remote.is_none() && plan.remote())));
+		let (started, (path, stream, clipboard)) =
+			with_restore(file.as_deref(), &self.restore, |restore| {
+				// The source went: neither spend the grant nor ask the host.
+				if self.status.closing.load(Ordering::Acquire) {
+					return Err(
+						Failure::new(FailureKind::Other, stencil_i18n::tr!("portal.closed")).into(),
+					);
+				}
+				// A rejected selection cannot be repeated on the same session.
+				self.abandon();
+				let path = self.create_session(main)?;
+				let (started, clipboard) = self.select_and_start(plan, remote, &path, restore)?;
+				let stream = plan.target.stream(&started)?;
+				Ok((started, (path, stream, clipboard)))
+			})?;
 		Ok(Session {
 			path,
 			stream,
@@ -468,6 +495,7 @@ impl Portal {
 		let Some(signals) = self.signals.lock().take() else {
 			return;
 		};
+		RESTORES.settle(&self.restore);
 		let session = self.session.lock().clone();
 		if let Some(session) = session
 			&& let Err(e) = send(&self.conn, session.as_str(), SESSION, "Close", &())
@@ -989,11 +1017,16 @@ impl From<Failure> for RequestFailure {
 /// Portals normally prompt in Start itself if a grant is gone. If they
 /// reject the restore instead, ask once without it, on a fresh session.
 /// A rejection is ambiguous, so replace the saved choice only on success.
+///
+/// The attempt with the saved token counts among [`RESTORES`] until the token
+/// it is answered with is saved.
 fn with_restore<T>(
 	file: Option<&Path>,
+	slot: &Slot,
 	mut start: impl FnMut(Option<&str>) -> Result<(Started, T), RequestFailure>,
 ) -> Result<(Started, T), Failure> {
 	let restore = file.and_then(load_token);
+	let restoring = restore.is_some().then(|| RESTORES.begin(slot));
 	let result = match start(restore.as_deref()) {
 		Err(error) if restore.is_some() => {
 			let rejected = matches!(error, RequestFailure::Rejected(_));
@@ -1005,6 +1038,8 @@ fn with_restore<T>(
 			if !rejected {
 				return Err(failure);
 			}
+			// The grant is gone, and the host's answer may take minutes.
+			drop(restoring);
 			start(None).map_err(RequestFailure::failure)?
 		},
 		result => result.map_err(RequestFailure::failure)?,
@@ -1015,21 +1050,25 @@ fn with_restore<T>(
 	Ok(result)
 }
 
-/// Where the restore token of sessions sharing `target` lives:
-/// `$XDG_STATE_HOME/stencil-screen/` (`~/.local/state` by default). A grant
-/// restores what it was given for, so each target keeps its own.
-fn token_path(target: Target, view_only_fallback: bool) -> Option<PathBuf> {
+/// Where restore tokens live: `$XDG_STATE_HOME/stencil-screen/`
+/// (`~/.local/state` by default).
+fn token_dir() -> Option<PathBuf> {
 	let state = std::env::var_os("XDG_STATE_HOME")
 		.map(PathBuf::from)
 		.filter(|dir| dir.is_absolute())
 		.or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;
-	let name = match (target, view_only_fallback) {
+	Some(state.join("stencil-screen"))
+}
+
+/// The file of the restore token of sessions sharing `target`. A grant
+/// restores what it was given for, so each target keeps its own.
+const fn token_name(target: Target, view_only_fallback: bool) -> &'static str {
+	match (target, view_only_fallback) {
 		(Target::Monitor, false) => "portal-restore-token",
 		(Target::Monitor, true) => "portal-screencast-restore-token",
 		(Target::Virtual, false) => "portal-virtual-restore-token",
 		(Target::Virtual, true) => "portal-virtual-screencast-restore-token",
-	};
-	Some(state.join("stencil-screen").join(name))
+	}
 }
 
 /// The restore token the last session saved.
@@ -1078,40 +1117,132 @@ mod tests {
 	};
 
 	use super::*;
-	use crate::{server::Shared, source::Sink};
+	use crate::{
+		linux::wayland::{Lines, Wayland},
+		server::Shared,
+		source::Sink,
+	};
+
+	/// How long [`MockPortal::remembering`]'s portal takes to start a session.
+	const STARTING: Duration = Duration::from_millis(300);
 
 	/// A session bus with only a portal on it, which grants every session at
 	/// once and shares a stream of source type `shares`.
 	struct MockPortal {
 		/// The bus socket.
-		socket: PathBuf,
+		socket:   PathBuf,
 		/// The source types sessions selected, in order.
-		asked:  flume::Receiver<u32>,
+		asked:    flume::Receiver<u32>,
 		/// Sessions the client closed.
-		closed: flume::Receiver<()>,
+		closed:   flume::Receiver<()>,
+		/// Grants sessions took to restore.
+		spent:    flume::Receiver<()>,
+		/// Sessions that asked the person at the host.
+		prompted: flume::Receiver<()>,
+		/// The grant it remembers.
+		granted:  Arc<Mutex<Option<String>>>,
+		/// Where its clients keep their tokens.
+		tokens:   PathBuf,
+	}
+
+	/// What a [`MockPortal`]'s thread serves, and tells the test.
+	struct Serving {
+		/// The source types it says it offers.
+		available: u32,
+		/// The source type of the stream it shares.
+		shares:    u32,
+		/// Whether it has restore tokens.
+		remembers: bool,
+		/// [`MockPortal::asked`].
+		asked:     flume::Sender<u32>,
+		/// [`MockPortal::closed`].
+		closed:    flume::Sender<()>,
+		/// [`MockPortal::spent`].
+		spent:     flume::Sender<()>,
+		/// [`MockPortal::prompted`].
+		prompted:  flume::Sender<()>,
+		/// [`MockPortal::granted`].
+		granted:   Arc<Mutex<Option<String>>>,
 	}
 
 	impl MockPortal {
 		/// Serves connections until the test ends; the portal says it offers
-		/// `available` source types.
+		/// `available` source types, and has no restore tokens.
 		fn start(available: u32, shares: u32) -> Self {
+			Self::serving(available, shares, false)
+		}
+
+		/// A portal that keeps grants as `xdg-desktop-portal` does: a token
+		/// is spent once a session selects its devices with it, and good
+		/// again once that session's start is answered to a client still
+		/// there.
+		fn remembering() -> Self {
+			Self::serving(SOURCE_MONITOR, SOURCE_MONITOR, true)
+		}
+
+		fn serving(available: u32, shares: u32, remembers: bool) -> Self {
 			let socket = std::env::temp_dir().join(new_token());
+			let tokens = socket.with_added_extension("tokens");
 			let listener = UnixListener::bind(&socket).expect("bus socket");
 			let (asked_tx, asked) = flume::unbounded();
 			let (closed_tx, closed) = flume::unbounded();
+			let (spent_tx, spent) = flume::unbounded();
+			let (prompted_tx, prompted) = flume::unbounded();
+			let granted = Arc::new(Mutex::new(None));
+			let serving = Serving {
+				available,
+				shares,
+				remembers,
+				asked: asked_tx,
+				closed: closed_tx,
+				spent: spent_tx,
+				prompted: prompted_tx,
+				granted: granted.clone(),
+			};
 			stencil_thread::Builder::new("mock-portal", Qos::User)
 				.spawn(move || {
 					while let Ok((stream, _)) = listener.accept() {
-						let conn = {
+						// Subscribed before it reads: the client's first call may
+						// come right behind the handshake.
+						let messages = {
 							let _runtime = stencil_os::io(Qos::User).enter();
 							let bus = Builder::unix_stream(stream).server(Guid::generate()).p2p();
-							wait(bus.build()).expect("handshake")
+							wait(bus.build_message_stream()).expect("handshake")
 						};
-						serve(&conn, available, shares, &asked_tx, &closed_tx);
+						serve(messages, &serving);
 					}
 				})
 				.expect("thread");
-			Self { socket, asked, closed }
+			Self { socket, asked, closed, spent, prompted, granted, tokens }
+		}
+
+		/// A client of it, sharing nothing yet.
+		fn connect(&self, target: Target) -> Result<Portal, Failure> {
+			let status = Arc::new(Status::new(Sink(Arc::new(Shared::detached())), target));
+			let (chores, _) = flume::unbounded();
+			let mut portal = Portal::connect(&self.env(), status, chores)?;
+			portal.tokens = Some(self.tokens.clone());
+			Ok(portal)
+		}
+
+		/// A source still starting its session, as [`super::super::open`]
+		/// returns it.
+		fn open(&self) -> Wayland {
+			let portal = Arc::new(self.connect(Target::Monitor).expect("connected"));
+			let plan = portal.plan(Target::Monitor).expect("a plan");
+			let starting = portal.clone();
+			let handshake = stencil_thread::Builder::new("mock-handshake", Qos::User)
+				.spawn(move || drop(starting.start(&plan)))
+				.expect("thread");
+			Wayland {
+				status: portal.status.clone(),
+				portal,
+				live: Arc::default(),
+				handshake: Some(handshake),
+				remote: plan.remote(),
+				clipboard: None,
+				lines: Lines::default(),
+			}
 		}
 
 		/// A session on this bus.
@@ -1122,9 +1253,7 @@ mod tests {
 
 		/// Starts a session sharing `target`, and leaves it again.
 		fn share(&self, target: Target) -> Result<Session, Failure> {
-			let status = Arc::new(Status::new(Sink(Arc::new(Shared::detached())), target));
-			let (chores, _) = flume::unbounded();
-			let portal = Portal::connect(&self.env(), status, chores)?;
+			let portal = self.connect(target)?;
 			portal.start(&portal.plan(target)?)
 		}
 	}
@@ -1132,19 +1261,17 @@ mod tests {
 	impl Drop for MockPortal {
 		fn drop(&mut self) {
 			let _ = fs::remove_file(&self.socket);
+			let _ = fs::remove_dir_all(&self.tokens);
 		}
 	}
 
-	/// Answers one client's calls until it leaves. The interface versions are
-	/// ones without restore tokens, so no test touches the user's.
-	fn serve(
-		conn: &Connection,
-		available: u32,
-		shares: u32,
-		asked: &flume::Sender<u32>,
-		closed: &flume::Sender<()>,
-	) {
-		let mut messages = MessageStream::from(conn);
+	/// Answers one client's calls until it leaves.
+	fn serve(mut messages: MessageStream, serving: &Serving) {
+		let Serving { available, shares, remembers, asked, closed, spent, prompted, granted } =
+			serving;
+		// The grant the session restores.
+		let mut restores = None;
+		let conn = Connection::from(&messages);
 		while let Some(Ok(message)) = next(&mut messages) {
 			let header = message.header();
 			if header.message_type() != MessageType::MethodCall {
@@ -1160,10 +1287,10 @@ mod tests {
 				"Get" => {
 					let (iface, name): (String, String) = body.deserialize().expect("a property");
 					let value = match (iface.as_str(), name.as_str()) {
-						(SCREEN_CAST, "version") => 3,
-						(SCREEN_CAST, "AvailableSourceTypes") => available,
+						(SCREEN_CAST, "version") => 3 + u32::from(*remembers),
+						(SCREEN_CAST, "AvailableSourceTypes") => *available,
 						(SCREEN_CAST, "AvailableCursorModes") => CURSOR_EMBEDDED,
-						(REMOTE_DESKTOP, "version") => 1,
+						(REMOTE_DESKTOP, "version") => 1 + u32::from(*remembers),
 						(REMOTE_DESKTOP, "AvailableDeviceTypes") => DEVICE_KEYBOARD | DEVICE_POINTER,
 						_ => {
 							let error = "org.freedesktop.DBus.Error.InvalidArgs";
@@ -1189,13 +1316,24 @@ mod tests {
 					let _ = closed.send(());
 					continue;
 				},
-				"SelectDevices" => HashMap::new(),
+				"SelectDevices" => {
+					let (_, options): (OwnedObjectPath, Results) = body.deserialize().expect("options");
+					if let Some(Variant::Str(token)) = options.get("restore_token").map(|v| unwrap(v)) {
+						restores = granted.lock().take_if(|grant| grant == token.as_str());
+						let _ = spent.send(());
+					}
+					HashMap::new()
+				},
 				"Start" => {
-					let stream = HashMap::from([("source_type", Variant::from(shares))]);
-					HashMap::from([
+					let stream = HashMap::from([("source_type", Variant::from(*shares))]);
+					let mut results = HashMap::from([
 						("devices", Variant::from(DEVICE_KEYBOARD | DEVICE_POINTER)),
 						("streams", Variant::from(vec![(42_u32, stream)])),
-					])
+					]);
+					if *remembers {
+						results.insert("restore_token", Variant::from("the-grant"));
+					}
+					results
 				},
 				_ => {
 					let _ = wait(conn.reply(&header, &()));
@@ -1205,10 +1343,55 @@ mod tests {
 			let request =
 				ObjectPath::try_from(format!("{PATH}/request/{}", new_token())).expect("a path");
 			wait(conn.reply(&header, &request)).expect("reply");
+			let starts = *remembers && member == "Start";
+			if starts {
+				if restores.take().is_none() {
+					let _ = prompted.send(());
+				}
+				std::thread::sleep(STARTING);
+				*granted.lock() = Some("the-grant".to_owned());
+			}
 			let answer = (0_u32, results);
-			wait(conn.emit_signal(None::<BusName<'_>>, &request, REQUEST, "Response", &answer))
-				.expect("signal");
+			let answered =
+				wait(conn.emit_signal(None::<BusName<'_>>, &request, REQUEST, "Response", &answer));
+			if starts && answered.is_err() {
+				// Its client left: nobody has the grant.
+				*granted.lock() = None;
+				return;
+			}
+			answered.expect("signal");
 		}
+	}
+
+	#[test]
+	fn a_source_dropped_while_it_restores_keeps_the_grant() {
+		let portal = MockPortal::remembering();
+		portal.share(Target::Monitor).expect("approved");
+		assert_eq!(portal.prompted.try_iter().count(), 1, "the first session asks");
+		let source = portal.open();
+		portal
+			.spent
+			.recv_timeout(METHOD_TIMEOUT)
+			.expect("restoring");
+		drop(source);
+		portal.share(Target::Monitor).expect("restored");
+		assert_eq!(portal.prompted.try_iter().count(), 0, "the grant still restores");
+	}
+
+	#[test]
+	fn a_process_about_to_end_holds_until_the_grant_is_kept() {
+		let portal = MockPortal::remembering();
+		portal.share(Target::Monitor).expect("approved");
+		let source = portal.open();
+		portal
+			.spent
+			.recv_timeout(METHOD_TIMEOUT)
+			.expect("restoring");
+		assert_eq!(*portal.granted.lock(), None, "spent while it restores");
+		let hold = crate::hold_restores();
+		assert!(portal.granted.lock().is_some(), "remembered again before the process goes");
+		drop(hold);
+		drop(source);
 	}
 
 	#[test]
@@ -1324,14 +1507,15 @@ mod tests {
 	fn restore_grants_rotate_and_a_revoked_grant_prompts_once() {
 		let dir = std::env::temp_dir().join(new_token());
 		let path = dir.join("token");
+		let slot = Slot::default();
 		let grant =
 			|token: &str| Started { restore_token: Some(token.to_owned()), ..Started::default() };
-		with_restore(Some(&path), |old| {
+		with_restore(Some(&path), &slot, |old| {
 			assert_eq!(old, None);
 			Ok((grant("first"), ()))
 		})
 		.unwrap();
-		with_restore(Some(&path), |old| {
+		with_restore(Some(&path), &slot, |old| {
 			assert_eq!(old, Some("first"));
 			Ok((grant("second"), ()))
 		})
@@ -1345,7 +1529,7 @@ mod tests {
 			.answer("Start")
 		};
 		let mut attempts = Vec::new();
-		with_restore(Some(&path), |old| {
+		with_restore(Some(&path), &slot, |old| {
 			attempts.push(old.map(str::to_owned));
 			if old.is_some() {
 				refused(2)?;
@@ -1358,7 +1542,7 @@ mod tests {
 			[(1, 1, FailureKind::CapturePermission), (2, 2, FailureKind::Other)]
 		{
 			let mut calls = 0;
-			let failure = with_restore(Some(&path), |_| {
+			let failure = with_restore(Some(&path), &slot, |_| {
 				calls += 1;
 				refused(code)?;
 				Ok((Started::default(), ()))
@@ -1367,7 +1551,7 @@ mod tests {
 			assert_eq!(calls, expected);
 			assert_eq!(failure.kind, kind);
 		}
-		with_restore(Some(&path), |old| {
+		with_restore(Some(&path), &slot, |old| {
 			assert_eq!(old, Some("renewed"));
 			Ok((Started::default(), ()))
 		})

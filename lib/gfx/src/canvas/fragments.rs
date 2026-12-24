@@ -836,6 +836,10 @@ pub struct Rendered {
 	pub(crate) backdrops:         u32,
 	/// Render passes they began.
 	pub(crate) passes:            u32,
+	/// Of those, [`FrameTimings::filter_passes`](crate::FrameTimings::filter_passes).
+	pub(crate) filter_passes:     u32,
+	/// Of those, [`FrameTimings::backdrop_passes`](crate::FrameTimings::backdrop_passes).
+	pub(crate) backdrop_passes:   u32,
 	/// Instanced draws they issued.
 	pub(crate) draws:             u32,
 	/// A canvas could not write all of its frame streams.
@@ -933,10 +937,12 @@ impl Rendered {
 /// ([`Canvas::replay_plan`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Recorded {
-	pub(crate) passes:        u32,
-	pub(crate) draws:         u32,
-	pub(crate) replayed:      bool,
-	pub(crate) upload_failed: bool,
+	pub(crate) passes:          u32,
+	pub(crate) filter_passes:   u32,
+	pub(crate) backdrop_passes: u32,
+	pub(crate) draws:           u32,
+	pub(crate) replayed:        bool,
+	pub(crate) upload_failed:   bool,
 }
 
 /// The smallest rect (`[x, y, w, h]`) holding all of `rects`; `None` for
@@ -962,12 +968,18 @@ pub(super) fn reaches(draw: &Draw, g: &Globals, rect: [u32; 4]) -> bool {
 	bounds_reach(&draw.bounds, g.origin, g.scale, rect)
 }
 
+/// Whether the planner could measure `bounds`. Unknown ones reach everything.
+pub fn measured(bounds: &Rect) -> bool {
+	[bounds.x, bounds.y, bounds.w, bounds.h]
+		.iter()
+		.all(|v| v.is_finite())
+}
+
 /// Whether what lies within `b` (logical px of a surface whose texel 0 is at
 /// `origin`, `scale` texels per px) can change a pixel of `rect`, as
 /// [`reaches`] tells for a draw with those bounds.
 pub fn bounds_reach(b: &Rect, origin: crate::Vec2, scale: f32, rect: [u32; 4]) -> bool {
-	// Bounds the planner could not measure reach everything.
-	if ![b.x, b.y, b.w, b.h].iter().all(|v| v.is_finite()) {
+	if !measured(b) {
 		return true;
 	}
 	let (ox, oy) = (origin.x, origin.y);

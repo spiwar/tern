@@ -4,7 +4,9 @@
 //! five scalar styles, comments, anchors (the value is read in place),
 //! aliases ([`crate::Value::Other`] with tag `alias`), tags (core tags type
 //! the value, others make [`crate::Value::Other`]) and several documents (a
-//! stream). The editor writes what it changes in the style around it.
+//! stream). Collections nest at most 128 deep: a deeper one is skipped with
+//! an error in [`crate::Tree::errors`]. The editor writes what it changes in
+//! the style around it.
 
 mod edit;
 mod parse;

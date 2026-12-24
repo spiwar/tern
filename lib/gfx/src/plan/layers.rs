@@ -135,10 +135,10 @@ impl Canvas {
 		// backdrops inside read it), so it is never cached.
 		let through = see_through(layer) && self.damage.hashes.backdrop_below[at];
 		// Glass holding vibrant ink starts its raster with its own filtered
-		// backdrop ([`Self::plan_seed`]), the face the ink reads. Like a
-		// see-through layer's, that raster depends on what lies under it: it
-		// is never cached, and its passes run among the parent's (after the
-		// backdrop's).
+		// backdrop ([`Self::plan_seed`]), the face the ink reads. That raster
+		// depends on what lies under it: it is keyed by the backdrop's result
+		// too, and like a see-through layer's, its passes run among the
+		// parent's (after the backdrop's).
 		let seed: Option<Seed> = backdrop
 			.filter(|_| {
 				!layer.backdrop.is_empty()
@@ -174,8 +174,17 @@ impl Canvas {
 		} else {
 			self.damage.hashes.layer[at]
 		};
-		let key = mix(content, hash_of(&(((scale, glyph_scale), [fx, fy].map(step)), phase)));
-		let hit = !inline
+		let content = seed
+			.as_ref()
+			.map_or(content, |s| mix(content, mix(s.key, SEED_ITEM)));
+		let mut key = mix(content, hash_of(&(((scale, glyph_scale), [fx, fy].map(step)), phase)));
+		if seed.is_some() {
+			// Ink inside reads the face up to the raster's edges, so another
+			// window onto the same layer is another raster.
+			key = mix(key, hash_of(&shift(need, [-grid[0], -grid[1]]).map(|v| v as u64)));
+		}
+		let hit = !through
+			&& seed.as_ref().is_none_or(|s| s.complete)
 			&& self.caches.cache.get(&key).is_some_and(|e| {
 				(e.created < frame || e.ordered)
 					&& e.scale == scale
@@ -200,8 +209,24 @@ impl Canvas {
 				.bufs
 				.prev_layers
 				.get(&at)
-				.is_some_and(|&(was, missed)| missed && was != content);
-		self.bufs.layers.insert(at, (content, !hit));
+				.is_some_and(|was| was.missed && was.content != content);
+		// Glass over content that moves gets a new face every plan, under a
+		// clip that moves another window onto it: only a raster the plan
+		// before looked up too is worth keeping.
+		let settled = seed.as_ref().is_none_or(|s| {
+			s.complete
+				&& unfiltered
+				&& factor == 1.0
+				&& self
+					.bufs
+					.prev_layers
+					.get(&at)
+					.is_some_and(|was| was.key == key)
+		});
+		self
+			.bufs
+			.layers
+			.insert(at, LayerLookup { content, key, missed: !hit });
 		if restless
 			&& foldable_filters
 			&& let Some(shift) = self.folded(cx, sh, parent, layer, &m, fold, at, usize::MAX)
@@ -222,10 +247,11 @@ impl Canvas {
 			// A key already rendered or sampled this frame (the same content on
 			// two layers) keeps its raster: replacing it would retarget every
 			// planned reference to `Tex::Cache(key)`.
-			let cacheable = !inline && self.caches.cache.get(&key).is_none_or(|e| e.used < frame);
+			let cacheable =
+				!through && settled && self.caches.cache.get(&key).is_none_or(|e| e.used < frame);
 			// Cached rasters cover more than is visible so small pans and
 			// scrolls keep hitting.
-			let rect = if cacheable {
+			let rect = if cacheable && !inline {
 				expand(need, geom.full, max)
 			} else {
 				need
@@ -233,6 +259,15 @@ impl Canvas {
 			let (w, h) = (rect[2] as u32, rect[3] as u32);
 			let origin = origin_of(rect);
 			let rel = shift(rect, [-grid[0], -grid[1]]);
+			// A see-through layer's passes run inside the parent's pass stream
+			// (after the parent's content so far), so backdrops inside can read
+			// the ancestors' content; a seeded one's, after its backdrop. Hold
+			// before `insert_cache` so a seeded cache entry stays `ordered =
+			// false`.
+			let saved = inline.then(|| {
+				self.surfaces.hold += 1;
+				std::mem::take(&mut self.bufs.ops)
+			});
 			let direct = cacheable && unfiltered && factor == 1.0;
 			let target = if direct {
 				self.insert_cache(sh, cx.device, key, rel, scale, Vec2::new(fx, fy), factor, [w, h]);
@@ -240,13 +275,6 @@ impl Canvas {
 			} else {
 				Tex::Pool(self.acquire(sh, cx.device, w, h))
 			};
-			// A see-through layer's passes run inside the parent's pass stream
-			// (after the parent's content so far), so backdrops inside can read
-			// the ancestors' content; a seeded one's, after its backdrop.
-			let saved = inline.then(|| {
-				self.surfaces.hold += 1;
-				std::mem::take(&mut self.bufs.ops)
-			});
 			// The surface plans relative to `base`, near its raster.
 			let base = rebase(origin);
 			let from_base = Mat4::from_translation(base.extend(0.0));
@@ -302,6 +330,7 @@ impl Canvas {
 					params: [1.0, 0.0, surf.packed_clip(), seed.comp.params[3]],
 					..seed.comp
 				};
+				Self::place_seed(parent, seed, self.bufs.comps.len());
 				self.push_comp(&mut surf, comp, Pipe::Comp(BlendMode::Normal), seed.tex);
 				self.finish_item(sh, &mut surf, mix(seed.key, SEED_ITEM));
 			}
@@ -419,7 +448,13 @@ impl Canvas {
 				let raster = (out, [uw, uh]);
 				let (params, target, pass) =
 					self.vibrant_pass(sh, cx.device, parent, &m, raster, origin, step, vibrancy);
-				let read = Read::Vibrant(params, pass);
+				let late = inline && !hit;
+				if late {
+					// A batch waiting since before the raster runs before it, and
+					// would run the pass with it.
+					self.flush_backdrops(cx, sh, parent);
+				}
+				let read = Read::Vibrant { params, pass, late };
 				if let Some(planned) =
 					self.plan_backdrop(cx, sh, parent, layer, &m, shape, radii, opacity, read)
 				{
@@ -1227,6 +1262,7 @@ impl Canvas {
 		parent.segs.push(Seg::Ops(vec![op]));
 		parent.touch(bounds);
 		parent.blended = true;
+		parent.opaque_pixels = false;
 		// This surface must also keep the blend in paint order when it is
 		// see-through for backdrop filters.
 		if parent.through

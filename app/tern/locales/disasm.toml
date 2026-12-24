@@ -1,451 +1,564 @@
 [disasm.action]
 en = "Action"
 tr = "İşlem"
+zh-Hans = "操作"
 
 [disasm.actions_and_menus]
 en = "Actions and menus"
 tr = "İşlemler ve menüler"
+zh-Hans = "操作与菜单"
 
 [disasm.actions_menus]
 en = "Actions & menus"
 tr = "İşlemler ve menüler"
+zh-Hans = "操作与菜单"
 
 [disasm.add_bookmark]
 en = "Add bookmark"
 tr = "Yer imi ekle"
+zh-Hans = "添加书签"
 
 [disasm.add_or_edit_bookmark_at_current_address_alt_m]
 en = "Add or edit bookmark at current address ({shortcut})"
 tr = "Geçerli adrese yer imi ekle veya düzenle ({shortcut})"
+zh-Hans = "在当前地址添加或编辑书签 ({shortcut})"
 
 [disasm.address]
 en = "Address"
 tr = "Adres"
+zh-Hans = "地址"
 
 [disasm.all]
 en = "All"
 tr = "Tümü"
+zh-Hans = "全部"
 
 [disasm.apply_to_file]
 en = "Apply to File…"
 tr = "Dosyaya uygula…"
+zh-Hans = "应用到文件…"
 
 [disasm.back]
 en = "Back"
 tr = "Geri"
+zh-Hans = "后退"
 
 [disasm.bookmark]
 en = "Bookmark…"
 tr = "Yer imi ekle…"
+zh-Hans = "添加书签…"
 
 [disasm.bookmark_position]
 en = "Bookmark position…"
 tr = "Konumu yer imlerine ekle…"
+zh-Hans = "为当前位置添加书签…"
 
 [disasm.calculator]
 en = "Calculator…"
 tr = "Hesap makinesi…"
+zh-Hans = "计算器…"
 
 [disasm.clear]
 en = "Clear"
 tr = "Temizle"
+zh-Hans = "清空"
 
 [disasm.clear_active_drawer_tab]
 en = "Clear active drawer tab"
 tr = "Alt paneldeki etkin sekmeyi temizle"
+zh-Hans = "清空当前抽屉标签页"
 
 [disasm.clear_all_highlights]
 en = "Clear all highlights"
 tr = "Tüm vurguları temizle"
+zh-Hans = "清除所有高亮"
 
 [disasm.click_to_copy]
 en = "Click to copy"
 tr = "Kopyalamak için tıklayın"
+zh-Hans = "点击复制"
 
 [disasm.close_drawer]
 en = "Close drawer"
 tr = "Alt paneli kapat"
+zh-Hans = "关闭抽屉"
 
 [disasm.close_drawer_j]
 en = "Close drawer ({shortcut})"
 tr = "Alt paneli kapat ({shortcut})"
+zh-Hans = "关闭抽屉 ({shortcut})"
 
 [disasm.close_inspector]
 en = "Close Inspector"
 tr = "Denetçiyi kapat"
+zh-Hans = "关闭检查器"
 
 [disasm.close_inspector_shortcut]
 en = "Close Inspector (])"
 tr = "Denetçiyi kapat (])"
+zh-Hans = "关闭检查器 (])"
 
 [disasm.close_split_view]
 en = "Close split view"
 tr = "Bölünmüş görünümü kapat"
+zh-Hans = "关闭分栏视图"
 
 [disasm.comment]
 en = "Comment"
 tr = "Yorum"
+zh-Hans = "注释"
 
 [disasm.copy_line]
 en = "Copy line"
 tr = "Satırı kopyala"
+zh-Hans = "复制行"
 
 [disasm.cycle_sidebar_full_rail_hidden]
 en = "Cycle sidebar: Full / Rail / Hidden ([)"
 tr = "Kenar çubuğu: Tam / Dar / Gizli ([)"
+zh-Hans = "切换侧边栏显示：完整 / 窄栏 / 隐藏 ([)"
 
 [disasm.cycle_sidebar_visibility]
 en = "Cycle sidebar visibility"
 tr = "Kenar çubuğu görünümünü değiştir"
+zh-Hans = "切换侧边栏显示状态"
 
 [disasm.disassembler_drawer]
 en = "Disassembler Drawer"
 tr = "Disassembler alt paneli"
+zh-Hans = "反汇编器抽屉"
 
 [disasm.disassembler_toolbar]
 en = "Disassembler toolbar"
 tr = "Disassembler araç çubuğu"
+zh-Hans = "反汇编器工具栏"
 
 [disasm.double_click_to_edit_comment]
 en = "Double-click to edit comment (;)"
 tr = "Yorumu düzenlemek için çift tıklayın (;)"
+zh-Hans = "双击编辑注释 (;)"
 
 [disasm.edit]
 en = "Edit"
 tr = "Düzenle"
+zh-Hans = "编辑"
 
 [disasm.edit_bookmark_note]
 en = "Edit bookmark note"
 tr = "Yer imi notunu düzenle"
+zh-Hans = "编辑书签备注"
 
 [disasm.edit_comment]
 en = "Edit comment (;)"
 tr = "Yorumu düzenle (;)"
+zh-Hans = "编辑注释 (;)"
 
 [disasm.export]
 en = "Export"
 tr = "Dışa aktar"
+zh-Hans = "导出"
 
 [disasm.expression_calculator]
 en = "Expression calculator"
 tr = "İfade hesaplayıcısı"
+zh-Hans = "表达式计算器"
 
 [disasm.fetch_next_page]
 en = "Fetch next page"
 tr = "Sonraki sayfayı yükle"
+zh-Hans = "加载下一页"
 
 [disasm.file]
 en = "File"
 tr = "Dosya"
+zh-Hans = "文件"
 
 [disasm.filter_navigator]
 en = "Filter navigator"
 tr = "Gezgini filtrele"
+zh-Hans = "筛选导航栏"
 
 [disasm.fit_0]
 en = "Fit (0)"
 tr = "Sığdır (0)"
+zh-Hans = "适应视图 (0)"
 
 [disasm.fit_graph_to_view_0]
 en = "Fit graph to view (0)"
 tr = "Grafiği görünüme sığdır (0)"
+zh-Hans = "将图形适应到视图 (0)"
 
 [disasm.forward]
 en = "Forward"
 tr = "İleri"
+zh-Hans = "前进"
 
 [disasm.from]
 en = "From"
 tr = "Kaynak"
+zh-Hans = "从此处引用"
 
 [disasm.inspector]
 en = "Inspector"
 tr = "Denetçi"
+zh-Hans = "检查器"
 
 [disasm.jump]
 en = "Jump"
 tr = "Git"
+zh-Hans = "跳转"
 
 [disasm.jump_anywhere]
 en = "Jump anywhere"
 tr = "Konuma git"
+zh-Hans = "跳转到任意位置"
 
 [disasm.jump_back]
 en = "Jump back"
 tr = "Geri git"
+zh-Hans = "向后跳转"
 
 [disasm.jump_forward]
 en = "Jump forward"
 tr = "İleri git"
+zh-Hans = "向前跳转"
 
 [disasm.jump_to_address]
 en = "Jump to address…"
 tr = "Adrese git…"
+zh-Hans = "跳转到地址…"
 
 [disasm.jump_to_address_or_symbol]
 en = "Jump to address or symbol"
 tr = "Adrese veya simgeye git"
+zh-Hans = "跳转到地址或符号"
 
 [disasm.jump_to_bookmark]
 en = "Jump to bookmark…"
 tr = "Yer imine git…"
+zh-Hans = "跳转到书签…"
 
 [disasm.jump_to_bookmark_dialog]
 en = "Jump to bookmark"
 tr = "Yer imine git"
+zh-Hans = "跳转到书签"
 
 [disasm.jump_to_result]
 en = "Jump to Result"
 tr = "Sonuca git"
+zh-Hans = "跳转到结果"
 
 [disasm.load]
 en = "Load"
 tr = "Yükle"
+zh-Hans = "加载"
 
 [disasm.load_more]
 en = "Load more"
 tr = "Daha fazla yükle"
+zh-Hans = "加载更多"
 
 [disasm.loading]
 en = "loading…"
 tr = "Yükleniyor…"
+zh-Hans = "正在加载…"
 
 [disasm.name]
 en = "Name"
 tr = "Ad"
+zh-Hans = "名称"
 
 [disasm.navigate_back]
 en = "Navigate back"
 tr = "Geri git"
+zh-Hans = "导航后退"
 
 [disasm.navigate_forward]
 en = "Navigate forward"
 tr = "İleri git"
+zh-Hans = "导航前进"
 
 [disasm.navigation]
 en = "Navigation"
 tr = "Gezinme"
+zh-Hans = "导航"
 
 [disasm.navigator]
 en = "Navigator"
 tr = "Gezgin"
+zh-Hans = "导航栏"
 
 [disasm.navigator_sections]
 en = "Navigator sections"
 tr = "Gezgin bölümleri"
+zh-Hans = "导航栏区段"
 
 [disasm.no_database_mutations_recorded_in_this_session]
 en = "No database mutations recorded in this session."
 tr = "Bu oturumda veritabanı değişikliği kaydedilmedi."
+zh-Hans = "此会话中未记录任何数据库修改。"
 
 [disasm.no_log_entries_yet]
 en = "No log entries yet."
 tr = "Henüz günlük kaydı yok."
+zh-Hans = "暂无日志记录。"
 
 [disasm.no_navigation_history_recorded_yet]
 en = "No navigation history recorded yet."
 tr = "Henüz gezinme geçmişi yok."
+zh-Hans = "暂无导航历史记录。"
 
 [disasm.open_raw_file_beside]
 en = "Open Raw File Beside"
 tr = "Ham dosyayı yanda aç"
+zh-Hans = "在侧边打开原始文件"
 
 [disasm.open_raw_file_beside_file_menu]
 en = "Open raw file beside"
 tr = "Ham dosyayı yanda aç"
+zh-Hans = "在侧边打开原始文件"
 
 [disasm.original]
 en = "Original"
 tr = "Özgün"
+zh-Hans = "原始字节"
 
 [disasm.output]
 en = "Output"
 tr = "Çıktı"
+zh-Hans = "输出"
 
 [disasm.primary_view]
 en = "Primary view"
 tr = "Ana görünüm"
+zh-Hans = "主视图"
 
 [disasm.produce_export_file]
 en = "Produce / Export file"
 tr = "Dosya oluştur / dışa aktar"
+zh-Hans = "生成 / 导出文件"
 
 [disasm.recent_expressions]
 en = "Recent Expressions"
 tr = "Son ifadeler"
+zh-Hans = "最近使用的表达式"
 
 [disasm.redo_undone_mutation]
 en = "Redo undone mutation"
 tr = "Geri alınan değişikliği yinele"
+zh-Hans = "重做已撤销的修改"
 
 [disasm.remove_bookmark]
 en = "Remove bookmark"
 tr = "Yer imini kaldır"
+zh-Hans = "移除书签"
 
 [disasm.rename]
 en = "Rename…"
 tr = "Yeniden adlandır…"
+zh-Hans = "重命名…"
 
 [disasm.rename_variable]
 en = "Rename variable"
 tr = "Değişkeni yeniden adlandır"
+zh-Hans = "重命名变量"
 
 [disasm.reset_zoom_to_100_1]
 en = "Reset zoom to 100% (1)"
 tr = "Yakınlaştırmayı %100’e sıfırla (1)"
+zh-Hans = "重置缩放为 100% (1)"
 
 [disasm.revert]
 en = "Revert"
 tr = "Geri al"
+zh-Hans = "还原"
 
 [disasm.revert_all]
 en = "Revert All"
 tr = "Tümünü geri al"
+zh-Hans = "全部还原"
 
 [disasm.run]
 en = "Run"
 tr = "Çalıştır"
+zh-Hans = "运行"
 
 [disasm.run_script]
 en = "Run Script"
 tr = "Betiği çalıştır"
+zh-Hans = "运行脚本"
 
 [disasm.run_script_file]
 en = "Run script file"
 tr = "Betik dosyasını çalıştır"
+zh-Hans = "运行脚本文件"
 
 [disasm.save_bookmark]
 en = "Save Bookmark"
 tr = "Yer imini kaydet"
+zh-Hans = "保存书签"
 
 [disasm.save_database]
 en = "Save database"
 tr = "Veritabanını kaydet"
+zh-Hans = "保存数据库"
 
 [disasm.save_database_dirty]
 en = "Save database ●"
 tr = "Veritabanını kaydet ●"
+zh-Hans = "保存数据库 ●"
 
 [disasm.save_database_unsaved]
 en = "Save database (unsaved changes)"
 tr = "Veritabanını kaydet (kaydedilmemiş değişiklikler)"
+zh-Hans = "保存数据库（有未保存的更改）"
 
 [disasm.search]
 en = "Search…"
 tr = "Ara…"
+zh-Hans = "搜索…"
 
 [disasm.search_menu]
 en = "Search"
 tr = "Ara"
+zh-Hans = "搜索"
 
 [disasm.xref_tree_hint]
 en = "Choose To or From (Shift+X) to expand recursive references."
 tr = "Yinelemeli başvuruları açmak için Hedef veya Kaynak düğmesini seçin (Shift+X)."
+zh-Hans = "选择“引用到此”或“从此处引用”（Shift+X）以展开递归交叉引用。"
 
 [disasm.search_binary]
 en = "Search binary"
 tr = "İkili dosyada ara"
+zh-Hans = "搜索二进制序列"
 
 [disasm.search_downward_forward]
 en = "Search downward (forward)"
 tr = "Aşağı doğru ara"
+zh-Hans = "向下（向前）搜索"
 
 [disasm.search_upward_backward]
 en = "Search upward (backward)"
 tr = "Yukarı doğru ara"
+zh-Hans = "向上（向后）搜索"
 
 [disasm.split_horizontal_left_right]
 en = "Split horizontal (left / right)"
 tr = "Yatay böl (sol / sağ)"
+zh-Hans = "水平拆分（左 / 右）"
 
 [disasm.split_vertical_top_bottom]
 en = "Split vertical (top / bottom)"
 tr = "Dikey böl (üst / alt)"
+zh-Hans = "垂直拆分（上 / 下）"
 
 [disasm.swap_panes]
 en = "Swap panes (⇄)"
 tr = "Bölmelerin yerini değiştir (⇄)"
+zh-Hans = "交换窗格 (⇄)"
 
 [disasm.swap_split_panes]
 en = "Swap split panes"
 tr = "Bölmelerin yerini değiştir"
+zh-Hans = "交换分栏窗格"
 
 [disasm.switch_surface_in_this_pane]
 en = "Switch surface in this pane"
 tr = "Bu bölmenin görünümünü değiştir"
+zh-Hans = "切换此窗格中的视图"
 
 [disasm.text]
 en = "Text"
 tr = "Metin"
+zh-Hans = "文本"
 
 [disasm.to]
 en = "To"
 tr = "Hedef"
+zh-Hans = "引用到此"
 
 [disasm.toggle_bookmark]
 en = "Toggle bookmark"
 tr = "Yer imi ekle/kaldır"
+zh-Hans = "添加或移除书签"
 
 [disasm.toggle_bookmark_m]
 en = "Toggle bookmark (M)"
 tr = "Yer imi ekle/kaldır (M)"
+zh-Hans = "添加或移除书签 (M)"
 
 [disasm.toggle_console_and_tools]
 en = "Toggle console and tools"
 tr = "Konsolu ve araçları aç/kapat"
+zh-Hans = "显示或隐藏控制台和工具"
 
 [disasm.toggle_console_tools_shortcut]
 en = "Toggle console & tools  {shortcut}"
 tr = "Konsolu ve araçları aç/kapat  {shortcut}"
+zh-Hans = "显示或隐藏控制台和工具  {shortcut}"
 
 [disasm.toggle_horizontal_or_vertical_split]
 en = "Toggle horizontal or vertical split"
 tr = "Bölme yönünü değiştir"
+zh-Hans = "切换水平或垂直拆分"
 
 [disasm.toggle_horizontal_vertical_split]
 en = "Toggle horizontal / vertical split"
 tr = "Bölme yönünü değiştir"
+zh-Hans = "切换水平 / 垂直拆分"
 
 [disasm.toggle_inspector]
 en = "Toggle inspector"
 tr = "Denetçiyi aç/kapat"
+zh-Hans = "显示或隐藏检查器"
 
 [disasm.toggle_inspector_shortcut]
 en = "Toggle inspector  ]"
 tr = "Denetçiyi aç/kapat  ]"
+zh-Hans = "显示或隐藏检查器  ]"
 
 [disasm.toggle_inspector_view_menu]
 en = "Toggle Inspector"
 tr = "Denetçiyi aç/kapat"
+zh-Hans = "显示或隐藏检查器"
 
 [disasm.toggle_navigator]
 en = "Toggle navigator"
 tr = "Gezgini aç/kapat"
+zh-Hans = "显示或隐藏导航栏"
 
 [disasm.toggle_navigator_shortcut]
 en = "Toggle navigator  ["
 tr = "Gezgini aç/kapat  ["
+zh-Hans = "显示或隐藏导航栏  ["
 
 [disasm.toggle_split]
 en = "Toggle split"
 tr = "Bölünmüş görünümü aç/kapat"
+zh-Hans = "开启或关闭分栏"
 
 [disasm.toggle_split_view]
 en = "Toggle split view"
 tr = "Bölünmüş görünümü aç/kapat"
+zh-Hans = "开启或关闭分栏视图"
 
 [disasm.undo_last_database_mutation]
 en = "Undo last database mutation"
 tr = "Son veritabanı değişikliğini geri al"
+zh-Hans = "撤销上次数据库修改"
 
 [disasm.undo_log]
 en = "Undo Log"
 tr = "Geri alma geçmişi"
+zh-Hans = "撤销历史"
 
 [disasm.view_and_layout]
 en = "View & Layout"
 tr = "Görünüm ve düzen"
+zh-Hans = "视图与布局"
 
 [disasm.waiting_for_backend_analysis]
 en = "Waiting for backend analysis…"
 tr = "Analizin tamamlanması bekleniyor…"
+zh-Hans = "正在等待后端分析…"

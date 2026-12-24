@@ -213,12 +213,13 @@ var csiFinalKeys = map[byte]string{
 var tildeKeys = map[int]string{
 	1: "home", 2: "insert", 3: "delete", 4: "end", 5: "page_up", 6: "page_down", 7: "home", 8: "end",
 	11: "f1", 12: "f2", 13: "f3", 14: "f4", 15: "f5", 17: "f6", 18: "f7", 19: "f8", 20: "f9",
-	21: "f10", 23: "f11", 24: "f12", 29: "menu",
+	21: "f10", 23: "f11", 24: "f12", 25: "f13", 26: "f14", 28: "f15", 29: "menu",
+	31: "f17", 32: "f18", 33: "f19", 34: "f20",
 }
 
 // kittyKeys names the kitty functional key codes that are not characters.
 var kittyKeys = map[int]string{
-	27: "escape", 13: "enter", 9: "tab", 127: "backspace",
+	27: "escape", 13: "enter", 9: "tab", 8: "backspace", 127: "backspace",
 	57358: "caps_lock", 57359: "scroll_lock", 57360: "num_lock", 57361: "print_screen",
 	57362: "pause", 57363: "menu", 57414: "enter", 57417: "left", 57418: "right", 57419: "up",
 	57420: "down", 57421: "page_up", 57422: "page_down", 57423: "home", 57424: "end",
@@ -285,6 +286,16 @@ func (d *KeyDecoder) csi(b []byte, flush bool) (Key, int, bool) {
 		}
 		name, ok := tildeKeys[code]
 		return mods(Key{Name: name}, num(1)), n, ok
+	case final == 'R':
+		// Cursor position reports are CSI row;col R; tmux encodes modified F3 as CSI 1;mods R.
+		if len(fields) != 2 || fields[0] != "1" || strings.Contains(fields[1], ":") {
+			return Key{}, n, false
+		}
+		m := num(1)
+		if m < 2 || m > 16 {
+			return Key{}, n, false
+		}
+		return mods(Key{Name: "f3"}, m), n, true
 	case final == 'Z':
 		return mods(Key{Name: "tab", Shift: true}, num(1)), n, true
 	case final == 'u':
@@ -331,7 +342,7 @@ func kitty(fields []string, m int) (Key, bool) {
 		r = rune('0' + code - 57399)
 	case kittyKeypad[code] != 0:
 		r = kittyKeypad[code]
-	case code >= 57344:
+	case code >= 57344 && code <= 57454:
 		return Key{}, false
 	}
 	bits := max(m-1, 0)
@@ -405,7 +416,7 @@ func otherKey(code, m int) (Key, bool) {
 		}
 		return k, true
 	}
-	if code < 32 || (code >= 0x7f && code < 0xa0) || (code >= 57344 && code <= 63743) {
+	if code < 32 || (code >= 0x7f && code < 0xa0) || (code >= 57344 && code <= 57454) {
 		return Key{}, false
 	}
 	r := rune(code)

@@ -474,7 +474,8 @@ pixel (hard pixel-art edges); the other values scale smoothly.
 | `border-collapse` | `collapse` `separate` | `separate` | yes | no |
 | `-stencil-table-shrink` | `auto` `widest` (on a table narrower than its columns' max-content widths: `auto` takes width from every column in proportion, as Chrome does; `widest` from the widest columns first: columns narrower than the wide ones' common cap, such as dates, keep one line, and the wide ones share the rest by the width they want, each keeping three quarters of that cap) | `auto` | no | no |
 | `-stencil-table-break` | `none` `<length>` (a column whose cells break inside words (`overflow-wrap: break-word`) keeps a word longer than this whole only while the table has room: short of it the word breaks, down to this width, instead of squeezing the other columns to their longest words or overflowing the table) | `none` | no | no |
-| `-stencil-table-floor` | `none` `<length-percentage>` (no column wanting more than this gets less: short of room the table overflows its container, which scrolls it, instead of squeezing prose columns to a few words a line; a column wanting less keeps its own width; percentages of the table's container) | `none` | no | no |
+| `-stencil-table-floor` | `none` `<length-percentage>` (no column of prose gets less than this: short of room the table overflows its container, which scrolls it, instead of squeezing prose to a few words a line; a column whose cells fit on two lines in less may narrow to that, and one wanting less than half of this keeps its own width; percentages of the table's container) | `none` | no | no |
+| `-stencil-table-measure` | `none` `<length-percentage>` (the reading width of the table's columns: while the table fits its container, columns wanting more than this get up to it before the others unwrap; once it overflows, every column does, no wider than its longest line, except one pinned with `position: sticky`, which gets its `-stencil-table-floor`, as it covers the others; percentages of the table's container) | `none` | no | no |
 | `outline-width` | same as `border-top-width` | `medium` | no | yes |
 | `outline-style` | same as `border-top-style` | `none` | no | no |
 | `outline-color` | `<color>` | `currentcolor` | no | yes |
@@ -862,7 +863,7 @@ grid, tables, list items and absolute, fixed and sticky positioning.
 | `inline` | Inline content of the nearest block |
 | `inline-block`, `inline-flex`, `inline-grid`, `-webkit-inline-box` | Atomic inline box |
 | `flex`, `grid` | Flex / grid container |
-| `table`, `table-row`, `table-row-group`, `table-header-group` | Table (automatic column layout; `-stencil-table-shrink` picks which columns narrow first, `-stencil-table-break` lets them break words rather than overflow, `-stencil-table-floor` keeps them readable and overflows instead) |
+| `table`, `table-row`, `table-row-group`, `table-header-group` | Table (automatic column layout; `-stencil-table-shrink` picks which columns narrow first, `-stencil-table-break` lets them break words rather than overflow, `-stencil-table-floor` keeps them readable and overflows instead, `-stencil-table-measure` gives prose a reading width) |
 | `contents` | No box; children take its place |
 | `none` | Not rendered |
 

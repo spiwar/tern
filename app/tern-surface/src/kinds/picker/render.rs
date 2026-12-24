@@ -1555,7 +1555,7 @@ fn draw_tabs(
 			.copied()
 			.find(|&n| ui.attr(n, "part").and_then(|v| v.text()).as_deref() == Some("icon"))
 		{
-			ui.add_class(icon, "ico");
+			chips::fit_icon(ui, icon);
 		}
 		let slot = ui
 			.children(button)

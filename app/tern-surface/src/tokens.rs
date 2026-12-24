@@ -36,7 +36,7 @@ macro_rules! semantic_tokens {
 
 semantic_tokens! {
 	colored: ["muted", "dim", "accent", "success", "warning", "error", "info", "code", "path", "key", "link", "num", "ins", "del"],
-	plain: ["strong", "em", "pending", "mono", "mark", "typo", "icon", "hide", "title"]
+	plain: ["strong", "em", "strike", "pending", "mono", "mark", "typo", "icon", "hide", "title"]
 }
 
 /// A theme token and the semantic class its text falls back to.

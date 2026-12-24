@@ -5,7 +5,14 @@
 use std::ops::Range;
 
 use super::scalar::{self, flow_ind, ws};
+/// How deep collections may nest, block and flow alike (a stream's root
+/// list counts one): no node sits deeper in the tree. A collection past it
+/// is skipped with an error, so the descent stays off the stack's end.
+pub(super) use crate::binary::MAX_DEPTH;
 use crate::{Comment, Comments, Format, Key, Node, NodeId, SyntaxError, Tree, Value};
+
+/// The error a collection past [`MAX_DEPTH`] gets.
+const TOO_DEEP: &str = "collections nest too deep";
 
 /// How a value is written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,6 +93,7 @@ pub(super) fn parse(text: &str) -> Parsed {
 		pending: Vec::new(),
 		stopped: false,
 		flow:    0,
+		depth:   0,
 	};
 	p.documents(count_docs(text) > 1);
 	Parsed { tree: p.tree, meta: p.meta }
@@ -133,9 +141,26 @@ struct P<'a> {
 	stopped: bool,
 	/// Flow collection depth.
 	flow:    usize,
+	/// Collections open around the value being read, block and flow (a
+	/// stream's root list counts one); at most [`MAX_DEPTH`].
+	depth:   usize,
 }
 
-impl P<'_> {
+/// What a line skipped in a block collection leaves open for the lines
+/// after it.
+#[derive(Clone, Copy)]
+enum Open {
+	/// Nothing: the next line starts afresh.
+	None,
+	/// A plain scalar, of the block at that column, that deeper lines
+	/// continue.
+	Plain(isize),
+	/// A key or item, of the block at that column, whose value is still to
+	/// come.
+	Value(isize),
+}
+
+impl<'a> P<'a> {
 	fn at(&self, i: usize) -> u8 {
 		self.b.get(i).copied().unwrap_or(0)
 	}
@@ -275,6 +300,7 @@ impl P<'_> {
 			self.tree.stream = true;
 			self.tree.node_mut(NodeId::ROOT).value = Value::List;
 			self.meta[0].style = Style::Block;
+			self.depth = 1;
 		}
 		let mut open = false;
 		let mut read = false;
@@ -397,25 +423,29 @@ impl P<'_> {
 			let start = self.pos;
 			match self.at(start) {
 				b'&' => {
-					self.pos = self.token_end(start);
+					self.pos = self.prop_end(start);
 					self.meta(id).anchor = Some(start..self.pos);
 				},
 				b'!' => {
-					self.pos = if self.at(start + 1) == b'<' {
-						let mut i = start + 2;
-						while !self.eol(i) && self.b[i] != b'>' {
-							i += 1;
-						}
-						if self.at(i) == b'>' { i + 1 } else { i }
-					} else {
-						self.token_end(start)
-					};
+					self.pos = self.prop_end(start);
 					self.meta(id).tag = Some(start..self.pos);
 				},
 				_ => return,
 			}
 			self.skip_space();
 		}
+	}
+
+	/// Past the anchor or tag at `i`.
+	fn prop_end(&self, i: usize) -> usize {
+		if self.at(i) != b'!' || self.at(i + 1) != b'<' {
+			return self.token_end(i);
+		}
+		let mut j = i + 2;
+		while !self.eol(j) && self.b[j] != b'>' {
+			j += 1;
+		}
+		if self.at(j) == b'>' { j + 1 } else { j }
 	}
 
 	const fn token_end(&self, mut i: usize) -> usize {
@@ -431,17 +461,192 @@ impl P<'_> {
 	fn content(&mut self, id: NodeId, n: isize, ctx: Ctx, fresh: bool) {
 		let c = self.col(self.pos);
 		if fresh || ctx == Ctx::Item {
-			if self.is_dash(self.pos) {
-				self.block_seq(id, c);
-				return;
-			}
-			if self.key_ahead(self.pos) {
-				self.block_map(id, c);
+			let seq = self.is_dash(self.pos);
+			if seq || self.key_ahead(self.pos) {
+				if self.depth >= MAX_DEPTH {
+					self.block_too_deep(id, c);
+					return;
+				}
+				self.depth += 1;
+				if seq {
+					self.block_seq(id, c);
+				} else {
+					self.block_map(id, c);
+				}
+				self.depth -= 1;
 				return;
 			}
 		}
 		self.pending.clear();
 		self.inline(id, n);
+	}
+
+	/// Skips the block collection at `self.pos`, column `c`, that nests too
+	/// deep to read, over the lines [`Self::block_map`] or
+	/// [`Self::block_seq`] would take: those indented past `c`, a mapping's
+	/// keys or a sequence's items at `c`, comment lines at any indentation,
+	/// and the lines its flow collections and scalars run over. `id` becomes
+	/// a null over them; the blank and comment lines after them stay for
+	/// what follows.
+	fn block_too_deep(&mut self, id: NodeId, c: usize) {
+		let start = self.pos;
+		self.err(start..self.line_end(start), TOO_DEEP);
+		self.pending.clear();
+		let map = !self.is_dash(start);
+		let c = c as isize;
+		let (mut end, mut open) = self.skip_block_node(start, c, false);
+		let mut resume = self.pos;
+		while self.pos < self.b.len() {
+			let ls = self.pos;
+			let mut j = ls;
+			while ws(self.at(j)) {
+				j += 1;
+			}
+			if self.eol(j) {
+				self.pos = self.past_break(j);
+				continue;
+			}
+			if self.doc_marker(ls).is_some() {
+				break;
+			}
+			if self.at(j) == b'#' {
+				if matches!(open, Open::Plain(_)) {
+					open = Open::None;
+				}
+				self.pos = self.past_break(self.line_end(j));
+				continue;
+			}
+			let col = (j - ls) as isize;
+			(end, open) = match open {
+				Open::Plain(n) if col > n => self.skip_plain_line(j, n),
+				Open::Value(n) if col > n || (col == n && self.is_dash(j)) => {
+					self.skip_block_node(j, n, true)
+				},
+				_ if col > c || (col == c && (map || self.is_dash(j))) => {
+					self.skip_block_node(j, c, false)
+				},
+				_ => break,
+			};
+			resume = self.pos;
+		}
+		self.pos = resume;
+		while end > start && ws(self.b[end - 1]) {
+			end -= 1;
+		}
+		self.set(id, Value::Null, start..end, Style::Empty);
+	}
+
+	/// Skips the block node at `i`, of the block at column `n`, through the
+	/// line it ends on, and moves `self.pos` to the next line: a key's or
+	/// item's when `value`, else only a key or an item (another line is not
+	/// read). Answers where it ends and what it leaves open.
+	fn skip_block_node(&mut self, mut i: usize, mut n: isize, mut value: bool) -> (usize, Open) {
+		let ls = self.line_start(i);
+		// A node starting its line has its column at its properties, as
+		// [`Self::block_map`] reads it; past a `- ` or `? ` on the line,
+		// [`Self::node`] reads them before the column.
+		let mut leads = self.only_ws_before(i);
+		loop {
+			let node = i;
+			while matches!(self.at(i), b'&' | b'!') {
+				i = self.prop_end(i);
+				while ws(self.at(i)) {
+					i += 1;
+				}
+			}
+			let c = self.at(i);
+			if self.eol(i) || c == b'#' {
+				let end = self.line_end(i);
+				self.pos = self.past_break(end);
+				return (end, if value { Open::Value(n) } else { Open::None });
+			}
+			let col = (if leads { node } else { i } - ls) as isize;
+			if self.is_dash(i) || (c == b'?' && (self.eol(i + 1) || ws(self.at(i + 1)))) {
+				n = col;
+				i += 1;
+			} else if let Some(colon) = self.key_colon(i) {
+				n = col;
+				i = colon + 1;
+			} else {
+				break;
+			}
+			leads = false;
+			value = true;
+			while ws(self.at(i)) {
+				i += 1;
+			}
+		}
+		let le = self.line_end(i);
+		let c = self.at(i);
+		let raw = !value
+			|| matches!(c, b'*' | b']' | b'}' | b',' | b'%' | b'@' | b'`')
+			|| (c == b':' && (self.eol(i + 1) || ws(self.at(i + 1))));
+		if raw {
+			self.pos = self.past_break(le);
+			return (le, Open::None);
+		}
+		match c {
+			b'|' | b'>' => {
+				let (_, explicit, _) = self.block_header(i);
+				let body = self.past_break(le);
+				let indent = self.block_indent(body, n, explicit);
+				let (next, last) = self.block_body(body, indent, |_| {});
+				self.pos = next;
+				(last.unwrap_or(le), Open::None)
+			},
+			b'[' | b'{' => {
+				self.pos = i;
+				self.flow += 1;
+				let end = self.skip_flow(n, false);
+				self.flow -= 1;
+				if std::mem::take(&mut self.stopped) {
+					return (end, Open::None);
+				}
+				let le = self.line_end(self.pos);
+				self.pos = self.past_break(le);
+				(le, Open::None)
+			},
+			b'"' | b'\'' => match self.quoted_skip(i, n) {
+				Ok(end) => {
+					let le = self.line_end(end);
+					self.pos = self.past_break(le);
+					(le, Open::None)
+				},
+				Err(end) => {
+					self.pos = self.past_break(end);
+					(end, Open::None)
+				},
+			},
+			_ => self.skip_plain_line(i, n),
+		}
+	}
+
+	/// Skips the line of a plain scalar, of the block at column `n`, from
+	/// `i`, and moves `self.pos` to the next line. Answers where the line
+	/// ends and whether deeper lines may continue the scalar.
+	fn skip_plain_line(&mut self, mut i: usize, n: isize) -> (usize, Open) {
+		let le = self.line_end(i);
+		while i < le {
+			let c = self.b[i];
+			if (c == b':' && (self.eol(i + 1) || ws(self.at(i + 1))))
+				|| (c == b'#' && i > 0 && ws(self.b[i - 1]))
+			{
+				break;
+			}
+			i += 1;
+		}
+		while ws(self.at(i)) {
+			i += 1;
+		}
+		self.pos = self.past_break(le);
+		(
+			le,
+			if self.eol(i) {
+				Open::Plain(n)
+			} else {
+				Open::None
+			},
+		)
 	}
 
 	/// Whether a `key:` (or `? key`) starts at `i`.
@@ -452,31 +657,37 @@ impl P<'_> {
 				i += 1;
 			}
 		}
+		if self.at(i) == b'?' {
+			return self.eol(i + 1) || ws(self.at(i + 1));
+		}
+		self.key_colon(i).is_some()
+	}
+
+	/// The `:` ending the implicit key at `i`, if one starts there.
+	fn key_colon(&self, mut i: usize) -> Option<usize> {
 		let colon = |i: usize| self.at(i) == b':' && (self.eol(i + 1) || ws(self.at(i + 1)));
 		match self.at(i) {
-			b'?' => self.eol(i + 1) || ws(self.at(i + 1)),
 			b'"' | b'\'' => {
-				let Some(mut e) = self.quoted_end(i) else {
-					return false;
-				};
+				let mut e = self.quoted_end(i)?;
 				while ws(self.at(e)) {
 					e += 1;
 				}
-				colon(e)
+				colon(e).then_some(e)
 			},
-			b'[' | b'{' | b'#' | b'|' | b'>' | b'*' | b'%' | b'@' | b'`' | b',' | b']' | b'}' => false,
-			b'-' if self.eol(i + 1) || ws(self.at(i + 1)) => false,
+			b'?' | b'[' | b'{' | b'#' | b'|' | b'>' | b'*' | b'%' | b'@' | b'`' | b',' | b']'
+			| b'}' => None,
+			b'-' if self.eol(i + 1) || ws(self.at(i + 1)) => None,
 			_ => {
 				while !self.eol(i) {
 					if colon(i) {
-						return true;
+						return Some(i);
 					}
 					if self.b[i] == b'#' && i > 0 && ws(self.b[i - 1]) {
-						return false;
+						return None;
 					}
 					i += 1;
 				}
-				false
+				None
 			},
 		}
 	}
@@ -953,20 +1164,8 @@ impl P<'_> {
 	fn block_scalar(&mut self, id: NodeId, n: isize) {
 		let start = self.pos;
 		let folded = self.b[start] == b'>';
-		let mut i = start + 1;
-		let mut chomp = 0i8;
-		let mut explicit = 0usize;
-		for _ in 0..2 {
-			match self.at(i) {
-				b'-' => chomp = -1,
-				b'+' => chomp = 1,
-				c @ b'1'..=b'9' => explicit = usize::from(c - b'0'),
-				_ => break,
-			}
-			i += 1;
-		}
-		let header_end = i;
-		self.pos = i;
+		let (chomp, explicit, header_end) = self.block_header(start);
+		self.pos = header_end;
 		self.skip_space();
 		if self.at(self.pos) == b'#' {
 			let c = self.comment(self.pos);
@@ -976,57 +1175,11 @@ impl P<'_> {
 			self.err(self.pos..end, "unexpected text after a block scalar header");
 		}
 		self.skip_line();
-		let min = if n >= 0 { n as usize + 1 } else { 1 };
-		let indent = if explicit > 0 {
-			if n >= 0 {
-				n as usize + explicit
-			} else {
-				explicit
-			}
-		} else {
-			let mut j = self.pos;
-			let mut most = 0;
-			loop {
-				let ls = j;
-				while self.at(j) == b' ' {
-					j += 1;
-				}
-				most = most.max(j - ls);
-				if j < self.b.len() && self.eol(j) {
-					j = self.past_break(j);
-					continue;
-				}
-				break;
-			}
-			most.max(min)
-		};
+		let indent = self.block_indent(self.pos, n, explicit);
 		let mut lines: Vec<&str> = Vec::new();
-		let mut end = header_end;
-		let mut j = self.pos;
-		while j < self.b.len() && self.doc_marker(j).is_none() {
-			let mut k = j;
-			while self.at(k) == b' ' {
-				k += 1;
-			}
-			let le = self.line_end(k);
-			if k == le {
-				lines.push(if k - j > indent {
-					&self.s[j + indent..k]
-				} else {
-					""
-				});
-			} else if k - j < indent {
-				break;
-			} else {
-				lines.push(&self.s[j + indent..le]);
-				end = le;
-			}
-			j = self.past_break(le);
-			if le >= self.b.len() {
-				break;
-			}
-		}
-		self.pos = j;
+		let (next, last) = self.block_body(self.pos, indent, |line| lines.push(line));
+		self.pos = next;
+		let end = last.unwrap_or(header_end);
 		let body = lines
 			.iter()
 			.rposition(|l| !l.is_empty())
@@ -1053,6 +1206,88 @@ impl P<'_> {
 			Style::Literal
 		};
 		self.scalar(id, start..end, text, style);
+	}
+
+	/// The block scalar header at `start` (a `|` or `>`): its chomping
+	/// (-1 strip, 0 clip, 1 keep), explicit indentation (0 when none) and
+	/// end.
+	fn block_header(&self, start: usize) -> (i8, usize, usize) {
+		let mut i = start + 1;
+		let mut chomp = 0i8;
+		let mut explicit = 0usize;
+		for _ in 0..2 {
+			match self.at(i) {
+				b'-' => chomp = -1,
+				b'+' => chomp = 1,
+				c @ b'1'..=b'9' => explicit = usize::from(c - b'0'),
+				_ => break,
+			}
+			i += 1;
+		}
+		(chomp, explicit, i)
+	}
+
+	/// The indentation of the block scalar body from line start `j`, its
+	/// header's block at column `n`.
+	fn block_indent(&self, mut j: usize, n: isize, explicit: usize) -> usize {
+		if explicit > 0 {
+			return if n >= 0 {
+				n as usize + explicit
+			} else {
+				explicit
+			};
+		}
+		let min = if n >= 0 { n as usize + 1 } else { 1 };
+		let mut most = 0;
+		loop {
+			let ls = j;
+			while self.at(j) == b' ' {
+				j += 1;
+			}
+			most = most.max(j - ls);
+			if j < self.b.len() && self.eol(j) {
+				j = self.past_break(j);
+				continue;
+			}
+			break;
+		}
+		most.max(min)
+	}
+
+	/// Reads the block scalar body from line start `j`, indented `indent`,
+	/// handing `line` each line past the indentation (blank ones empty).
+	/// Answers where the body ends and where its last non-blank line does.
+	fn block_body(
+		&self,
+		mut j: usize,
+		indent: usize,
+		mut line: impl FnMut(&'a str),
+	) -> (usize, Option<usize>) {
+		let mut last = None;
+		while j < self.b.len() && self.doc_marker(j).is_none() {
+			let mut k = j;
+			while self.at(k) == b' ' {
+				k += 1;
+			}
+			let le = self.line_end(k);
+			if k == le {
+				line(if k - j > indent {
+					&self.s[j + indent..k]
+				} else {
+					""
+				});
+			} else if k - j < indent {
+				break;
+			} else {
+				line(&self.s[j + indent..le]);
+				last = Some(le);
+			}
+			j = self.past_break(le);
+			if le >= self.b.len() {
+				break;
+			}
+		}
+		(j, last)
 	}
 
 	/// Skips white space, line breaks and comments inside a flow collection;
@@ -1107,6 +1342,10 @@ impl P<'_> {
 
 	/// A flow collection at `self.pos`.
 	fn flow_coll(&mut self, id: NodeId, n: isize) {
+		if self.depth >= MAX_DEPTH {
+			self.flow_too_deep(id, n, false);
+			return;
+		}
 		let start = self.pos;
 		let open = self.b[start];
 		let close = if open == b'[' { b']' } else { b'}' };
@@ -1118,6 +1357,7 @@ impl P<'_> {
 		self.set(id, value, start..start + 1, Style::Flow);
 		self.tree.node_mut(id).inline = true;
 		self.flow += 1;
+		self.depth += 1;
 		self.pos += 1;
 		let mut closed = false;
 		loop {
@@ -1156,6 +1396,7 @@ impl P<'_> {
 			}
 		}
 		self.flow -= 1;
+		self.depth -= 1;
 		self.pending.clear();
 		let end = if closed {
 			self.pos
@@ -1171,6 +1412,146 @@ impl P<'_> {
 		};
 		self.tree.node_mut(id).span = start..end;
 		self.check_dups(id);
+	}
+
+	/// Skips the flow collection (or, `entry`, the flow entry) at
+	/// `self.pos` that nests too deep to read; `id` becomes a null over it.
+	fn flow_too_deep(&mut self, id: NodeId, n: isize, entry: bool) {
+		let start = self.pos;
+		self.err(start..start + utf8_len(self.b[start]), TOO_DEEP);
+		self.flow += 1;
+		let mut end = self.skip_flow(n, entry);
+		self.flow -= 1;
+		while end > start && matches!(self.b[end - 1], b' ' | b'\t' | b'\n' | b'\r') {
+			end -= 1;
+		}
+		self.pending.clear();
+		self.set(id, Value::Null, start..end, Style::Empty);
+	}
+
+	/// Moves past flow text without reading it: the collection at
+	/// `self.pos` through its close, or (`entry`) up to the `,` or close
+	/// that ends the entry there. Like [`Self::flow_space`] and
+	/// [`Self::quoted`], it stops (`stopped`) at a line that cannot belong
+	/// to the enclosing collection or continue a quoted scalar, and at the
+	/// end of the text. Answers where the skipped text ends, before any
+	/// white space and comments that follow it.
+	fn skip_flow(&mut self, n: isize, entry: bool) -> usize {
+		let mut open = 0usize;
+		// Whether a node may start here: a quote opens a quoted scalar, `&`
+		// and `!` a property; anywhere else they are text.
+		let mut node = true;
+		// Whether a plain scalar runs up to here, so that a `#` is part of
+		// it; anywhere else (past white space, a line break, an indicator or
+		// a closed node) it starts a comment, as in [`Self::flow_space`].
+		let mut plain = false;
+		let mut last = self.pos;
+		let mut i = self.pos;
+		while i < self.b.len() {
+			let c = self.b[i];
+			match c {
+				b'[' | b'{' => open += 1,
+				b']' | b'}' | b',' if open == 0 => break,
+				b']' | b'}' => {
+					open -= 1;
+					if open == 0 && !entry {
+						i += 1;
+						last = i;
+						break;
+					}
+				},
+				b'"' | b'\'' if node => {
+					let end = match self.quoted_skip(i, n) {
+						Ok(end) => end,
+						Err(end) => {
+							self.pos = self.past_break(end);
+							self.stopped = end < self.b.len();
+							return end;
+						},
+					};
+					// A `:` after it ends a key, as in `{"a":1}`.
+					i = end;
+					while ws(self.at(i)) {
+						i += 1;
+					}
+					node = self.at(i) == b':';
+					if node {
+						i += 1;
+						last = i;
+					} else {
+						last = end;
+					}
+					plain = false;
+					continue;
+				},
+				b'&' | b'!' if node => {
+					i = self.prop_end(i);
+					last = i;
+					plain = false;
+					continue;
+				},
+				b'#' if !plain => {
+					i = self.line_end(i);
+					continue;
+				},
+				b'\n' | b'\r' => {
+					let ls = self.past_break(i);
+					let mut j = ls;
+					while ws(self.at(j)) {
+						j += 1;
+					}
+					let outside = !self.eol(j)
+						&& n >= 0
+						&& (j - ls) as isize <= n
+						&& !matches!(self.at(j), b']' | b'}' | b',' | b'#');
+					if outside || self.doc_marker(ls).is_some() {
+						self.pos = ls;
+						self.stopped = true;
+						return last;
+					}
+					i = ls;
+					plain = false;
+					continue;
+				},
+				_ => {},
+			}
+			if ws(c) {
+				plain = false;
+			} else {
+				let next = self.at(i + 1);
+				let gap = self.eol(i + 1) || ws(next);
+				node = matches!(c, b'[' | b'{' | b',')
+					|| (c == b':' && (gap || flow_ind(next)))
+					|| (c == b'?' && node && gap);
+				plain = !node && !flow_ind(c);
+				last = i + 1;
+			}
+			i += 1;
+		}
+		self.pos = i;
+		last
+	}
+
+	/// Past the closing quote of the quoted scalar at `i`, read over lines
+	/// like [`Self::quoted`] (`n` is its block's column) but not kept; else
+	/// `Err` with where it stops: the line break before a line that cannot
+	/// continue it, or the text's end.
+	fn quoted_skip(&self, i: usize, n: isize) -> Result<usize, usize> {
+		let q = self.b[i];
+		let mut j = i + 1;
+		while j < self.b.len() {
+			match self.b[j] {
+				b'\'' if q == b'\'' && self.at(j + 1) == b'\'' => j += 2,
+				c if c == q => return Ok(j + 1),
+				b'\\' if q == b'"' && !self.eol(j + 1) => j += 2,
+				b'\n' | b'\r' => match self.continuation(j, n) {
+					Some((next, _)) => j = next,
+					None => return Err(j),
+				},
+				_ => j += 1,
+			}
+		}
+		Err(self.b.len())
 	}
 
 	/// Whether a `key: value` pair starts at `self.pos` in a flow sequence.
@@ -1212,10 +1593,15 @@ impl P<'_> {
 		let node =
 			Node { comments: Comments { before, after: None }, ..Node::new(Value::Null, lead..lead) };
 		let item = self.add(list, node, Meta { lead, head: lead, flow: true, ..Meta::default() });
-		if self.flow_pair_ahead() {
+		let pair = self.flow_pair_ahead();
+		if pair && self.depth >= MAX_DEPTH {
+			self.flow_too_deep(item, n, true);
+		} else if pair {
 			self.set(item, Value::Map, lead..lead, Style::Flow);
 			self.tree.node_mut(item).inline = true;
+			self.depth += 1;
 			self.flow_member(item, n);
+			self.depth -= 1;
 			let end = self
 				.tree
 				.node(item)

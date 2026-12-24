@@ -623,7 +623,10 @@ fn will_handle_key(key: Key, m: Modifiers, ta_empty: bool) -> bool {
 		Key::Char(c) if cmd => {
 			!ctrl
 				&& match c.to_ascii_lowercase() {
-					'a' | 'f' | 'c' | 'x' | 'v' | 'z' | 'n' => true,
+					'a' | 'f' | 'c' | 'x' | 'v' | 'z' => true,
+					// Only New File and New Folder belong to the tree. Leave
+					// Alt-modified N to the window's configured bindings.
+					'n' => !alt,
 					'w' => !shift && !alt,
 					't' => !shift,
 					'r' => alt,
@@ -871,7 +874,7 @@ fn cmd_char(app: &mut Tern, c: char, shift: bool, alt: bool, ctrl: bool) -> bool
 			super::ops::undo(app, shift);
 			true
 		},
-		'n' => {
+		'n' if !alt => {
 			super::ops::new_entry(app, shift);
 			true
 		},

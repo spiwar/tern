@@ -32,7 +32,11 @@ use std::{
 };
 
 use super::{Grant, Kind};
-use crate::{attention::AttentionState, inbox::notice_body, session::Alert};
+use crate::{
+	attention::AttentionState,
+	inbox::{notice_body, without_icons},
+	session::Alert,
+};
 
 /// How long a pane waits on its user before a phone hears of it while
 /// somebody may be watching it ([`Watch::Maybe`]).
@@ -216,8 +220,9 @@ const fn alert_of(kind: Kind) -> Option<Alert> {
 /// The push of `kind` about `fact` for `grant`, numbered `seq`, saying
 /// `message`.
 fn push(grant: &Grant, fact: &Fact, kind: Kind, seq: u64, message: &str) -> Push {
-	let (title, body) = alert_of(kind)
-		.map_or_default(|alert| (fact.label.clone(), notice_body(alert, &fact.label, message)));
+	let (title, body) = alert_of(kind).map_or_default(|alert| {
+		(without_icons(fact.label.clone()), notice_body(alert, &fact.label, message))
+	});
 	Push { grant: grant.grant.clone(), pane: fact.pane, kind, seq, title, body }
 }
 
@@ -509,6 +514,16 @@ mod tests {
 			now,
 		);
 		assert_eq!(silent.pushes[0].body, "Waiting for you");
+	}
+
+	#[test]
+	fn a_push_leaves_out_the_icon_a_phone_cannot_draw() {
+		let grants = Host::with(&[(true, false)]).store;
+		let fact =
+			Fact { label: String::from("\u{f0e7} BUN: Fix CPU"), ..entered(Waiting, "Allow?") };
+		let decision =
+			decide(&BTreeMap::new(), &[fact], Watch::Nobody, grants.grants(), &[], Instant::now());
+		assert_eq!(decision.pushes[0].title, "BUN: Fix CPU");
 	}
 
 	#[test]

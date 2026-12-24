@@ -975,7 +975,7 @@ pub fn mount(app: &mut Tern) {
 	// select it (`strip_key`).
 	stencil_kit::Tabs::attach_manual(ui, tabs, &stencil_i18n::tr!("core.tabbar.tabs"));
 	ui.on_event(tabs, EventKind::KeyDown, strip_key);
-	ui.on_event(tabs, EventKind::Wheel, sideways);
+	stencil_kit::scroll::wheel_sideways(ui, tabs, |_, _| true);
 	// Settings' click-away scrim ends at the stage. A press on the dock is
 	// outside the sheet too, except on the gear whose own click toggles it.
 	ui.on_capture_event(bar, EventKind::PointerDown, |doc, ev| {
@@ -1057,16 +1057,6 @@ pub fn keyed_on_chrome(app: &mut Tern) -> bool {
 	app.ui.matches(f, ":focus-visible")
 		&& app.ui.closest(f, CHROME).is_some()
 		&& app.ui.rect(f).raw().w > 0.0
-}
-
-/// A wheel over a strip whose tabs overflow it sideways scrolls it sideways
-/// with its vertical travel too (a mouse wheel, a Magic Mouse, a trackpad
-/// swiping up or down), as browsers' tab strips do.
-fn sideways(doc: &mut Document, ev: &mut Event) {
-	let d = ev.delta;
-	if d.y != 0.0 && doc.user_scrollable(ev.current)[0] {
-		ev.delta = stencil_ui::gfx::Vec2::new(d.x + d.y, 0.0);
-	}
 }
 
 /// The strip's own keys beside its arrows (`focus::roving`): ↵ / Space go
@@ -2410,7 +2400,7 @@ pub(super) fn end_motion(app: &mut Tern) {
 mod tests {
 	use std::path::PathBuf;
 
-	use stencil_ui::{InputEvent, Modifiers, Pointer};
+	use stencil_ui::{InputEvent, Modifiers, Pointer, ScrollPhase};
 
 	use super::*;
 	use crate::settings::Settings;
@@ -2842,5 +2832,60 @@ mod tests {
 			app.render();
 		}
 		assert!(menus::editing(&app), "double click opens the rename field");
+	}
+
+	/// A wheel scrolls tabs that overflow with its vertical travel, but a
+	/// diagonal swipe goes the way its horizontal travel does.
+	#[test]
+	fn a_wheel_scrolls_overflowing_tabs_the_way_it_goes_sideways() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(700.0, 600.0, 1.0);
+		for _ in 0..30 {
+			app.session.new_tab();
+		}
+		app.render();
+		let mut now = 1000.0;
+		app.ui.update(now);
+		let tabs = app.tabbar.tabs;
+		assert!(app.ui.user_scrollable(tabs)[0], "the tabs overflow");
+		let c = app.ui.rect(tabs).raw().center();
+		let mut wheel = |dx, dy, precise| {
+			let phase = if precise {
+				ScrollPhase::Began
+			} else {
+				ScrollPhase::None
+			};
+			app.ui.handle_input(InputEvent::Wheel {
+				x: c.x,
+				y: c.y,
+				dx,
+				dy,
+				precise,
+				phase,
+				momentum: ScrollPhase::None,
+				mods: Modifiers::default(),
+			});
+			for _ in 0..40 {
+				now += 16.0;
+				app.ui.update(now);
+			}
+			app.ui.node(tabs).scroll.x
+		};
+		wheel(-1e5, 0.0, true);
+		let mut at = wheel(300.0, 0.0, true);
+		for precise in [false, true] {
+			for (dx, dy, by) in [
+				(40.0, 0.0, 40.0),
+				(0.0, 40.0, 40.0),
+				(0.0, -40.0, -40.0),
+				(40.0, -40.0, 40.0),
+				(-40.0, 60.0, -40.0),
+				(40.0, 40.0, 40.0),
+			] {
+				let to = wheel(dx, dy, precise);
+				assert!((to - at - by).abs() < 1.0, "({dx}, {dy}), precise {precise}: {at} to {to}");
+				at = to;
+			}
+		}
 	}
 }

@@ -124,6 +124,17 @@ pub struct View {
 	secrets:   Option<stencil_secrets::Secrets>,
 }
 
+#[cfg(desktop)]
+impl Drop for View {
+	fn drop(&mut self) {
+		// A closed window must not leave the shared worker waiting for its
+		// browser.
+		if let Some(cancel) = &self.cancel {
+			cancel.store(true, Ordering::Relaxed);
+		}
+	}
+}
+
 /// Whether the sign-in card shows (the rest of the window is out of reach).
 pub fn is_shown(app: &Tern) -> bool {
 	app.account.phase != Phase::Off
@@ -141,9 +152,20 @@ pub const fn signed_out(app: &Tern) -> bool {
 	app.account.applies && !app.account.signed_in
 }
 
-/// Whether the window signs in: it carries the Stencil account.
-pub const fn applies(app: &Tern) -> bool {
-	app.account.applies
+/// Only the launch window (or its heir) starts process-wide services.
+#[cfg(desktop)]
+pub(super) const fn carries_services(app: &Tern) -> bool {
+	app.account.secrets.is_some()
+}
+
+/// Follow the desktop window that opened this one. A headless window
+/// never has a worker, even if a scenario put its card in a signed-in state.
+#[cfg(desktop)]
+pub(super) fn share(owner: &Tern, app: &mut Tern) {
+	if let Some(worker) = &owner.account.worker {
+		app.account.worker = Some(worker.subscribe(app.wakes.bus.waker(Capability::Account)));
+		app.account.applies = true;
+	}
 }
 
 /// Whether a scenario signed the window in (`account signed-in`): no
@@ -608,6 +630,13 @@ pub fn poll(app: &mut Tern) {
 				},
 			},
 			account::Event::Loaded(read) => loaded(app, read),
+			account::Event::Shared(account) => {
+				stop_waiting(app);
+				app.account.phase = Phase::Off;
+				app.account.signed_in = account.is_some();
+				app.account.handle = account.as_ref().and_then(account::Account::handle);
+				app.account.picture = account.as_ref().and_then(picture_of);
+			},
 			account::Event::SignedOut(outcome) => sign_out_finished(app, outcome),
 			account::Event::SignIn { flow, outcome } if flow == app.account.flow => {
 				finished(app, outcome);
@@ -631,7 +660,8 @@ fn finished(app: &mut Tern, outcome: SignIn) {
 		"account sign in finished"
 	);
 	let phase = match outcome {
-		// Canceling already went back.
+		// Another window's sign-in took over; canceling here already went back.
+		SignIn::Canceled if app.account.cancel.is_some() => std::mem::take(&mut app.account.before),
 		SignIn::Canceled => return,
 		SignIn::SignedIn { account, saved } => {
 			app.account.signed_in = true;
@@ -679,6 +709,49 @@ pub fn state(app: &Tern) -> Value {
 		"handle": app.account.handle,
 		"error": error,
 	})
+}
+
+#[cfg(all(test, desktop))]
+#[test]
+fn a_second_window_can_use_the_saved_account_after_the_first_closes() {
+	use std::time::Duration;
+
+	use stencil_thread::Wake;
+
+	let window = || {
+		Tern::new(crate::session::Session::new(
+			crate::settings::Settings::default(),
+			std::env::temp_dir(),
+			true,
+		))
+	};
+	stencil_secrets::boot(stencil_window::Mode::Headless);
+	let mut first = window();
+	let mut second = window();
+	let mut third = window();
+	let stored = Stored {
+		refresh_token: Some("test-refresh".into()),
+		account:       account::Account { username: "ada".into(), ..Default::default() },
+		checked:       account::now(),
+		claims:        account::CLAIMS,
+	};
+	stored.save(&stencil_secrets::secrets()).expect("save");
+	launch(&mut first);
+	attach(&mut first, Wake::Noop);
+	let follow = |owner: &Tern, other: &mut Tern| {
+		let ready = other.wakes.bus.listen(&[Capability::Account]);
+		// A newly mounted consumer can have an initial notification.
+		let _ = ready.try_recv();
+		share(owner, other);
+		ready.recv_timeout(Duration::from_secs(5)).expect("account");
+		poll(other);
+		assert_eq!(signed_in_as(other), Some("@ada"));
+		assert!(access(other).is_some());
+		assert!(!carries_services(other));
+	};
+	follow(&first, &mut second);
+	drop(first);
+	follow(&second, &mut third);
 }
 
 /// The `account` world command: puts the account and its sign-in card in

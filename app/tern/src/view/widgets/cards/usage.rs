@@ -31,19 +31,17 @@ use stencil_ui::{Document, NodeId, ui};
 use tern_icons::Icon;
 
 use super::{
-	super::{draw::FittedIcon, feeds::Source},
+	super::{
+		draw::{FittedIcon, logo},
+		feeds::Source,
+	},
 	Card, Cx,
 };
 use crate::usage::{Account, Amount, Cell, Provider, Quiet, Stage, Window, left};
 
 /// Provider `provider`'s usage widget's card.
 pub fn card(provider: &str) -> Box<dyn Card> {
-	let name = tr!("widgets.cards_usage.provider", id = stencil_i18n::Arg::display(&provider),);
-	Box::new(UsageCard {
-		id: provider.to_owned(),
-		icon: tern_surface::icons::named(&name),
-		..UsageCard::default()
-	})
+	Box::new(UsageCard { id: provider.to_owned(), ..UsageCard::default() })
 }
 
 /// The share past which a window warns.
@@ -53,13 +51,14 @@ const WARN: f32 = 0.75;
 #[derive(Default)]
 struct UsageCard {
 	id:        String,
-	icon:      Option<Icon>,
 	provider:  Option<Provider>,
 	report:    bool,
 	chat:      bool,
 	generated: Option<Timestamp>,
 	busy:      bool,
 	failed:    Option<String>,
+	/// No omp is installed: nothing failed.
+	missing:   bool,
 	now:       Option<Timestamp>,
 }
 
@@ -230,22 +229,25 @@ impl Card for UsageCard {
 		};
 		let busy = feeds.busy(source);
 		let failed = feeds.failure(source);
+		let missing = feeds.missing();
 		let mut changed = self.chat != chat
 			|| self.busy != busy
 			|| self.report != report
+			|| self.missing != missing
 			|| self.generated != generated;
 		if self.provider.as_ref() != provider {
 			self.provider = provider.cloned();
 			changed = true;
 		}
-		if self.failed.as_deref() != failed.as_deref() {
-			self.failed = failed.map(std::borrow::Cow::into_owned);
+		if self.failed != failed {
+			self.failed = failed;
 			changed = true;
 		}
 		if !changed && self.now.is_some_and(|was| !self.time_changed(was, cx.now)) {
 			return false;
 		}
 		self.report = report;
+		self.missing = missing;
 		self.chat = chat;
 		self.generated = generated;
 		self.busy = busy;
@@ -271,7 +273,7 @@ impl Card for UsageCard {
 		};
 		let (content, sub) = match (self.report, self.provider.as_ref()) {
 			(false, _) => match self.failed.as_deref() {
-				Some(why) if why.lines().all(|line| line.contains("isn't installed")) => {
+				Some(_) if self.missing => {
 					let say = tr!("widgets.cards_usage.no_usage").into_owned();
 					(Body::Empty(say, None), String::new())
 				},
@@ -303,7 +305,7 @@ impl Card for UsageCard {
 		ui!(patch doc, body =>
 			<div>
 				<div class="wgc-head">
-					<span class="wgc-ico" aria-hidden="true">if let Some(icon) = self.icon { <FittedIcon props={icon.any()}/> }</span>
+					<span class="wgc-ico" aria-hidden="true"><FittedIcon props={logo(&self.id).any()}/></span>
 					<div class="wgc-name">
 						<span class="wgc-title">{title}</span>
 						<span class="wgc-sub" class:none={sub.is_empty()}>{sub}</span>

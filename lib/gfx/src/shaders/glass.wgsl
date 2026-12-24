@@ -56,16 +56,19 @@ fn filter_main(q: vec2i, pos: vec4f) -> vec4f {
 		return glass_sharp(device);
 	}
 	let shape = shape_sample(fp.row, local.xy);
-	let normal = shape_unit(shape.xy);
 	let depth = max(-shape.z, 0.0);
+	var normal = vec2f(0.0);
 	var at = device;
 	let band = fp.v[2].y;
-	if depth < band {
-		let u = depth / band;
-		let shift = (glass_depth(u) - u) * band * fp.v[2].w;
-		let moved = spatial_device(local.xy - normal * shift);
-		if moved.z > 1e-6 {
-			at = moved.xy;
+	if depth < max(band, 16.0) {
+		normal = shape_unit(shape.xy);
+		if depth < band {
+			let u = depth / band;
+			let shift = (glass_depth(u) - u) * band * fp.v[2].w;
+			let moved = spatial_device(local.xy - normal * shift);
+			if moved.z > 1e-6 {
+				at = moved.xy;
+			}
 		}
 	}
 	let sharp = filter_unpremul(glass_sharp(at));
@@ -88,9 +91,12 @@ fn filter_main(q: vec2i, pos: vec4f) -> vec4f {
 	}
 	// Lit from above: strongest where the edge faces straight up, about half
 	// where it faces down, fading around the curves (a quarter at 45°).
-	let up = normal.y * normal.y;
-	let facing = up * up * select(0.55, 1.0, normal.y < 0.0);
-	let light = fp.v[2].z * glass_bead(depth) * facing;
-	out = min(out + vec4f(light), vec4f(1.0));
+	// Past 16 px inside the edge, `glass_bead` is below 3e-7 (< 1/1000 LSB).
+	if depth < 16.0 {
+		let up = normal.y * normal.y;
+		let facing = up * up * select(0.55, 1.0, normal.y < 0.0);
+		let light = fp.v[2].z * glass_bead(depth) * facing;
+		out = min(out + vec4f(light), vec4f(1.0));
+	}
 	return vec4f(clamp(out.rgb, vec3f(0.0), vec3f(out.a)), out.a);
 }

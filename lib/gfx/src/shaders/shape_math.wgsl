@@ -49,6 +49,17 @@ fn superellipse_arc(t: vec4f, e: f32) -> vec4f {
 	return select(root, vec4f(0.0), rest <= vec4f(0.0));
 }
 
+// Scalar variant of `superellipse_arc` for single-corner shadow quadrature.
+fn superellipse_arc_f32(t: f32, e: f32, inv_e: f32) -> f32 {
+	let c = clamp(t, 0.0, 1.0);
+	if e <= 2.0 {
+		return sqrt(max(1.0 - c * c, 0.0));
+	}
+	let rest = 1.0 - exp2(e * log2(max(c, 1e-20)));
+	let root = exp2(log2(max(rest, 1e-20)) * inv_e);
+	return select(root, 0.0, rest <= 0.0);
+}
+
 // The radius scale that keeps a superellipse corner of exponent `e` through
 // the 45° point of a circular one: (1 - √½) / (1 - 2^(-1/e)), 1 for e <= 2
 // (`Radii::apex_scale`). Insets scale by it, so a border keeps its width

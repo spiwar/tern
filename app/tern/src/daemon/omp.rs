@@ -85,6 +85,18 @@ pub enum OmpFailure {
 	/// It ended before answering (why, from its stderr).
 	#[error("{0}")]
 	Exited(String),
+	/// It failed without saying why ([`super::wire::OMP_FAILURE_LEVEL`]).
+	#[error("{}", stencil_i18n::tr!(
+		"cli.usage.omp_failed",
+		status = stencil_i18n::Arg::display(&status),
+	))]
+	Failed {
+		/// How it exited.
+		status: String,
+	},
+	/// Its usage report does not read ([`super::wire::OMP_FAILURE_LEVEL`]).
+	#[error("{}", stencil_i18n::tr!("cli.usage.omp_s_usage_report_didn_t_read"))]
+	Unread,
 	/// No answer within the post's deadline.
 	#[error("{}", stencil_i18n::tr!(
 		"daemon.omp.omp_did_answer_within_s",
@@ -111,6 +123,20 @@ pub enum OmpFailure {
 	/// Over a per-client cap, or a host that cannot run omp.
 	#[error("{0}")]
 	Refused(String),
+}
+
+#[cfg(desktop)]
+impl OmpFailure {
+	/// The failure as a window of protocol level `version` reads it: one too
+	/// old for its kind gets it in words.
+	pub fn for_level(self, version: u32) -> Self {
+		match self {
+			Self::Failed { .. } | Self::Unread if version < super::wire::OMP_FAILURE_LEVEL => {
+				Self::Exited(self.to_string())
+			},
+			_ => self,
+		}
+	}
 }
 
 #[cfg(desktop)]

@@ -2857,8 +2857,8 @@ impl Daemon {
 			Request::Sync { pane, epoch, have } => self.sync(from, pane, epoch, have),
 			Request::PaneCredit { pane, bytes } => self.pane_credit(from, pane, bytes),
 			Request::Record { pane, action } => self.record(from, pane, action),
-			Request::HistoryPage { pane, before, max, generation } => {
-				self.history_page(from, pane, before, max, generation);
+			Request::HistoryPage { pane, before, max, generation, request } => {
+				self.history_page(from, pane, before, max, generation, request);
 			},
 			Request::Opens => {
 				if let Some(client) = self.clients.get_mut(&from)
@@ -3539,6 +3539,7 @@ impl Daemon {
 					top: 0,
 					more: false,
 					generation: 0,
+					request: 0,
 				}) {
 					return;
 				}
@@ -4009,8 +4010,16 @@ impl Daemon {
 	/// numbering `generation`, which `before` counts in (a resize rewrapped
 	/// them, output folded), `before` names other lines now: the mirror is
 	/// brought into sync afresh instead (a snapshot, then [`Reply::Synced`]
-	/// with where paging starts now).
-	fn history_page(&mut self, from: u64, pane: u64, before: u64, max: u32, generation: u64) {
+	/// with where paging starts now). The page names `request` back.
+	fn history_page(
+		&mut self,
+		from: u64,
+		pane: u64,
+		before: u64,
+		max: u32,
+		generation: u64,
+		request: u64,
+	) {
 		let Some(client) = self.clients.get(&from) else {
 			return;
 		};
@@ -4040,7 +4049,15 @@ impl Daemon {
 					(0, Bytes::new(), before, false, generation)
 				},
 			};
-			self.send(from, &Reply::History { pane, cols, bytes, top, more, generation: hist_gen });
+			self.send(from, &Reply::History {
+				pane,
+				cols,
+				bytes,
+				top,
+				more,
+				generation: hist_gen,
+				request,
+			});
 			return;
 		}
 		let stale =
@@ -4057,7 +4074,7 @@ impl Daemon {
 		});
 		let (cols, bytes, top, more, generation) =
 			page.unwrap_or((0, Bytes::new(), before, false, generation));
-		self.send(from, &Reply::History { pane, cols, bytes, top, more, generation });
+		self.send(from, &Reply::History { pane, cols, bytes, top, more, generation, request });
 	}
 
 	/// Lists again to each window of keys `keys` that pulls its screens the

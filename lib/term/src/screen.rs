@@ -1133,9 +1133,9 @@ impl Screen {
 	/// Changes each time the scrollback's lines may have taken other
 	/// absolute numbers ([`Screen::lines_pushed`] counts them): a resize
 	/// rewrapping them, the newest taken back into the grid, long output
-	/// folded or unfolded, older lines put above them. Lines scrolling in and
-	/// the scrollback limit dropping the oldest leave it, as they leave every
-	/// kept line its number.
+	/// folded or unfolded, older lines put above them. So does giving their
+	/// hyperlinks other ids. Lines scrolling in and the scrollback limit
+	/// dropping the oldest leave it, as they leave every kept line its number.
 	#[must_use]
 	pub const fn history_generation(&self) -> u64 {
 		self.scroll.renumbered

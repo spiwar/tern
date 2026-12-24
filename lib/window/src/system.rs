@@ -407,6 +407,9 @@ enum Request {
 	Attention(bool),
 	/// Bring the app to the front ([`System::activate_app`]).
 	Activate,
+	/// The same with a launcher's token
+	/// ([`System::activate_app_with_token`]).
+	ActivateWithToken(String),
 	/// Hide the app ([`System::hide_app`]).
 	Hide,
 	/// Write the clipboard.
@@ -1009,6 +1012,16 @@ impl System {
 		self.queue.push(Request::Activate);
 	}
 
+	/// [`activate_app`](Self::activate_app) on behalf of whoever launched the
+	/// app, with their `xdg_activation` token (`XDG_ACTIVATION_TOKEN`), which
+	/// a Wayland compositor accepts as leave to raise the window. Only Linux
+	/// hands the token on; it is used by this request alone.
+	pub fn activate_app_with_token(&mut self, token: String) {
+		#[cfg(native)]
+		self.record(json!({ "op": "activate-app", "token": true }));
+		self.queue.push(Request::ActivateWithToken(token));
+	}
+
 	/// Gives the front back to the app before this one: hidden (macOS ⌘H),
 	/// the window minimized (Windows, Linux).
 	pub fn hide_app(&mut self) {
@@ -1349,6 +1362,16 @@ impl System {
 				Request::Activate => {
 					tracing::debug!("system request: activate app");
 					host.activate_app();
+				},
+				Request::ActivateWithToken(token) => {
+					tracing::debug!("system request: activate app with a launcher's token");
+					#[cfg(target_os = "linux")]
+					host.activate_app_with_token(token);
+					#[cfg(not(target_os = "linux"))]
+					{
+						drop(token);
+						host.activate_app();
+					}
 				},
 				Request::Hide => {
 					tracing::debug!("system request: hide app");
@@ -1715,7 +1738,7 @@ impl System {
 	/// shortcuts, sleep prevention, secure input, the shown share UI, the
 	/// associations and whether they are registered, snapshots and the latest
 	/// one-shot requests.
-	pub(crate) fn json(&self) -> Value {
+	pub fn json(&self) -> Value {
 		let want = &self.want;
 		let share = self.sharing.as_ref().map(|(data, anchor)| {
 			let mut share = share_json(data);

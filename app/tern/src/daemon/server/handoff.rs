@@ -85,6 +85,11 @@ impl Daemon {
 		let Some(path) = self.saves.store.handoff() else {
 			return String::from("no directory for the daemon's state");
 		};
+		// The window that asked for this may show a screen block, which
+		// started restoring its approval as the window attached: the `exec`
+		// would cut it off.
+		#[cfg(target_os = "linux")]
+		let _restores = stencil_screen::hold_restores();
 		let Packed { handoff, children } = match self.pack(lock, listener) {
 			Ok(packed) => packed,
 			Err(error) => return error,

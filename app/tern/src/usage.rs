@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 
 #[cfg(desktop)]
 pub use self::fetcher::{Fetcher, report};
+use crate::daemon::omp::OmpFailure;
 
 /// Every provider omp reports usage limits for.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -100,6 +101,12 @@ pub struct Provider {
 }
 
 impl Provider {
+	/// Names the host it was read on.
+	pub fn at_host(&mut self, host: &str) {
+		self.name.push_str(" · ");
+		self.name.push_str(host);
+	}
+
 	/// The windows a compact widget shows, as indices into `windows`: the
 	/// recurring limits, shortest first (a meter after the plain window as
 	/// long as it), else all of them. Calendar months have no fixed duration.
@@ -1067,6 +1074,25 @@ pub fn fixture(now: Timestamp) -> Report {
 	parse(doc.to_string().as_bytes()).unwrap_or_default()
 }
 
+/// What the widget says of a run that brought no report, in this window's
+/// language wherever omp ran.
+pub fn why(failure: &OmpFailure) -> String {
+	match failure {
+		OmpFailure::Missing => stencil_i18n::tr!("cli.usage.omp_isn_t_installed").into_owned(),
+		OmpFailure::Start(error) => {
+			stencil_i18n::tr!("cli.usage.can_t_run_omp_2", error = stencil_i18n::Arg::display(error))
+		},
+		OmpFailure::Timeout { .. } => stencil_i18n::tr!("cli.usage.omp_didn_t_answer").into_owned(),
+		other => other.to_string(),
+	}
+}
+
+/// omp's usage report does not read, for `error`.
+pub fn unread(error: &dyn std::error::Error) -> OmpFailure {
+	tracing::warn!(%error, "omp's usage report does not read");
+	OmpFailure::Unread
+}
+
 #[cfg(desktop)]
 mod fetcher {
 	use std::{
@@ -1079,17 +1105,15 @@ mod fetcher {
 	use flume::{Receiver, TryRecvError};
 	use stencil_thread::{Builder, Qos, Wake};
 
-	use super::{Report, Value};
+	use super::{OmpFailure, Report, Value};
 
 	/// How long one omp run may take before it is killed.
 	const LIMIT: Duration = Duration::from_secs(60);
 	/// How often a run is checked for having ended.
 	const POLL: Duration = Duration::from_millis(50);
-	/// What the widget says when there is no omp to run.
-	const NOT_INSTALLED: &str = "omp isn't installed";
-
-	/// A run's outcome: the report, or what the widget says instead.
-	type Outcome = Result<Report, String>;
+	/// A run's outcome: the report, or why there is none ([`super::why`]
+	/// words it).
+	type Outcome = Result<Report, OmpFailure>;
 
 	/// Runs `omp usage --json` off the window's thread, one run at a time.
 	pub struct Fetcher {
@@ -1120,7 +1144,7 @@ mod fetcher {
 			});
 			if let Err(error) = started {
 				tracing::warn!(%error, "cannot start a thread for omp usage");
-				let _ = failed.send(Err(stencil_i18n::tr!("cli.usage.can_t_run_omp").into_owned()));
+				let _ = failed.send(Err(OmpFailure::Start(error.to_string())));
 				self.wake.wake();
 			}
 			self.run = Some(rx);
@@ -1132,14 +1156,14 @@ mod fetcher {
 			self.run.is_some()
 		}
 
-		/// The last finished run's outcome, once (`Err`: what the widget
-		/// says, e.g. "omp isn't installed", omp's first stderr line).
-		pub fn take(&mut self) -> Option<Result<Report, String>> {
+		/// The last finished run's outcome, once.
+		pub fn take(&mut self) -> Option<Outcome> {
 			let outcome = match self.run.as_ref()?.try_recv() {
 				Ok(outcome) => outcome,
 				Err(TryRecvError::Empty) => return None,
 				Err(TryRecvError::Disconnected) => {
-					Err(stencil_i18n::tr!("cli.usage.omp_usage_stopped").into_owned())
+					let why = stencil_i18n::tr!("cli.usage.omp_usage_stopped").into_owned();
+					Err(OmpFailure::Exited(why))
 				},
 			};
 			self.run = None;
@@ -1149,33 +1173,28 @@ mod fetcher {
 
 	/// One run of this machine's omp, read.
 	fn run(fresh: bool) -> Outcome {
-		super::read(&report(crate::omp::command, fresh)?).map_err(|error| unread(&error))
-	}
-
-	/// Says that omp's report does not read.
-	fn unread(error: &dyn std::error::Error) -> String {
-		tracing::warn!(%error, "omp's usage report does not read");
-		stencil_i18n::tr!("cli.usage.omp_s_usage_report_didn_t_read").into_owned()
+		super::read(&report(crate::omp::command, fresh)?).map_err(|error| super::unread(&error))
 	}
 
 	/// What `omp usage --json` prints, `omp usage invalidate` run first when
 	/// `fresh`; `omp` builds its command.
 	///
 	/// # Errors
-	/// What the widget says instead.
-	pub fn report(omp: fn() -> Option<Command>, fresh: bool) -> Result<Value, String> {
+	/// Why it printed none ([`super::why`] words it).
+	pub fn report(omp: fn() -> Option<Command>, fresh: bool) -> Result<Value, OmpFailure> {
 		if fresh {
 			// A stale report still beats none.
 			let _ = output(omp, &["usage", "invalidate"]);
 		}
-		serde_json::from_slice(&output(omp, &["usage", "--json"])?).map_err(|error| unread(&error))
+		serde_json::from_slice(&output(omp, &["usage", "--json"])?)
+			.map_err(|error| super::unread(&error))
 	}
 
 	/// What omp run with `args` prints, within [`LIMIT`].
-	fn output(omp: fn() -> Option<Command>, args: &[&str]) -> Result<Vec<u8>, String> {
+	fn output(omp: fn() -> Option<Command>, args: &[&str]) -> Result<Vec<u8>, OmpFailure> {
 		let Some(mut command) = omp() else {
 			tracing::warn!(?args, "omp isn't installed");
-			return Err(String::from(NOT_INSTALLED));
+			return Err(OmpFailure::Missing);
 		};
 		command
 			.args(args)
@@ -1185,12 +1204,9 @@ mod fetcher {
 		let mut child = command.spawn().map_err(|error| {
 			tracing::warn!(%error, ?args, "cannot start omp");
 			if error.kind() == ErrorKind::NotFound {
-				String::from(NOT_INSTALLED)
+				OmpFailure::Missing
 			} else {
-				stencil_i18n::tr!(
-					"cli.usage.can_t_run_omp_2",
-					error = stencil_i18n::Arg::display(&error),
-				)
+				OmpFailure::Start(error.to_string())
 			}
 		})?;
 		// Read while it runs: a report outgrows the pipe's buffer.
@@ -1206,13 +1222,10 @@ mod fetcher {
 					let _ = child.wait();
 					return Err(if let Err(error) = ended {
 						tracing::warn!(%error, ?args, "lost track of omp");
-						stencil_i18n::tr!(
-							"cli.usage.can_t_run_omp_2",
-							error = stencil_i18n::Arg::display(&error)
-						)
+						OmpFailure::Start(error.to_string())
 					} else {
 						tracing::warn!(?args, "omp took over {LIMIT:?}; stopped it");
-						stencil_i18n::tr!("cli.usage.omp_didn_t_answer").into_owned()
+						OmpFailure::Timeout { ms: u64::try_from(LIMIT.as_millis()).unwrap_or(u64::MAX) }
 					});
 				},
 			}
@@ -1223,20 +1236,11 @@ mod fetcher {
 		if !status.success() {
 			tracing::warn!(%status, ?args, "omp failed");
 			let err = String::from_utf8_lossy(&err);
-			return Err(
-				err.lines()
-					.map(str::trim)
-					.find(|line| !line.is_empty())
-					.map_or_else(
-						|| {
-							stencil_i18n::tr!(
-								"cli.usage.omp_failed",
-								status = stencil_i18n::Arg::display(&status),
-							)
-						},
-						str::to_owned,
-					),
-			);
+			let why = err.lines().map(str::trim).find(|line| !line.is_empty());
+			return Err(why.map_or_else(
+				|| OmpFailure::Failed { status: status.to_string() },
+				|why| OmpFailure::Exited(why.to_owned()),
+			));
 		}
 		Ok(out)
 	}

@@ -148,7 +148,7 @@ impl LineCursor<'_> {
 		}
 		for ch in self.text[self.byte..].chars() {
 			let w = ch.len_utf16() as u32;
-			if self.col + w > target {
+			if w > target - self.col {
 				break;
 			}
 			self.col += w;
@@ -167,13 +167,15 @@ pub fn decode(data: &[u32], rope: &Rope, lines: Range<usize>) -> Vec<SemanticTok
 	let (mut line, mut start) = (0usize, 0u32);
 	let mut cursor: Option<LineCursor<'_>> = None;
 	let last = rope.len_lines();
-	for t in data.chunks_exact(5) {
+	for t in data.as_chunks::<5>().0 {
+		// The server's deltas are untrusted: saturate rather than overflow.
 		if t[0] > 0 {
-			line += t[0] as usize;
+			line = line.saturating_add(t[0] as usize);
 			start = t[1];
 		} else {
-			start += t[1];
+			start = start.saturating_add(t[1]);
 		}
+		// Tokens are in text order: none after this one is on a wanted line.
 		if line >= lines.end || line >= last {
 			break;
 		}
@@ -238,6 +240,69 @@ mod tests {
 		// Only the asked lines are converted.
 		let mid = decode(&data, &rope, 1..2);
 		assert_eq!(mid.iter().map(|t| t.ty).collect::<Vec<_>>(), [1, 2, 3]);
+	}
+
+	/// The decoded text and type of each token.
+	fn decoded<'a>(text: &'a str, data: &[u32], lines: Range<usize>) -> Vec<(&'a str, u32)> {
+		let rope = Rope::from(text);
+		decode(data, &rope, lines)
+			.iter()
+			.map(|t| (&text[t.bytes.clone()], t.ty))
+			.collect()
+	}
+
+	/// Deltas that overflow a `u32` when added up.
+	const BIG: u32 = 3_000_000_000;
+	const MAX: u32 = u32::MAX;
+
+	#[test]
+	fn columns_past_u32_clamp_to_the_line_end() {
+		// Same-line deltas summing past `u32::MAX` clamp to the line's end
+		// (empty, dropped), and the next line decodes as usual.
+		let data = [
+			0, BIG, 1, 0, 0, // past `abc`'s end
+			0, BIG, 1, 0, 0, // its column overflowing
+			1, 0, 3, 2, 0, // `def`
+		];
+		assert_eq!(decoded("abc\ndef\n", &data, 0..usize::MAX), [("def", 2)]);
+		// The same on a line a delta moved to, whose column starts over.
+		let data = [
+			1, BIG, 1, 0, 0, // past `def`'s end
+			0, BIG, 1, 1, 0, // its column overflowing
+			0, MAX, 1, 2, 0, // and again
+			1, 1, 2, 3, 0, // `hi`
+		];
+		assert_eq!(decoded("abc\ndef\nghi\n", &data, 0..usize::MAX), [("hi", 3)]);
+		// Deltas whose sum wraps to a column inside the line (2³² + 2 → 2)
+		// still clamp: wrapping would color `c`.
+		let wrap = MAX - BIG + 3;
+		let data = [
+			0, BIG, 1, 0, 0, // past `abc`'s end
+			0, wrap, 1, 0, 0, // summing to 2³² + 2
+		];
+		assert_eq!(decoded("abc\ndef\n", &data, 0..usize::MAX), []);
+	}
+
+	#[test]
+	fn huge_lengths_clamp_to_the_line_end() {
+		let data = [
+			0, 1, MAX, 0, 0, // `bc`, to the line's end
+			1, MAX, MAX, 1, 0, // starts past the end: empty
+			1, 0, BIG, 2, 0, // `ghi`
+		];
+		assert_eq!(decoded("abc\ndef\nghi\n", &data, 0..usize::MAX), [("bc", 0), ("ghi", 2)]);
+	}
+
+	#[test]
+	fn huge_line_deltas_stop_decoding() {
+		let data = [
+			1, 0, 1, 0, 0, // `d`
+			MAX, 0, 1, 1, 0, // past the last line: stops here
+			MAX, 0, 1, 2, 0, // never reached, nor its line overflowing
+			0, 0, 1, 3, 0, // nor this one
+		];
+		assert_eq!(decoded("abc\ndef\n", &data, 0..usize::MAX), [("d", 0)]);
+		assert_eq!(decoded("abc\ndef\n", &data, 1..2), [("d", 0)]);
 	}
 
 	#[test]

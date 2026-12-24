@@ -232,16 +232,30 @@ impl Screen {
 	/// ASCII can bypass the text loop entirely when it starts a new cell.
 	/// Inspect the actual anchor, not `last_char`: the cursor may have moved
 	/// to a cluster ending in Prepend, which takes even ASCII along with it.
+	#[inline]
 	fn can_draw_ascii(&self) -> bool {
-		!self.scroll.blocks
-			&& !self.modes.insert
-			&& self.vt.charsets[self.vt.shift] == Charset::Ascii
-			&& self.cursor.col < self.cols
-			&& (!self.cursor.wrap_pending || self.cursor.col + 1 == self.cols)
-			&& self.anchor().is_none_or(|(row, col)| {
-				let cell = self.grid[row].cell(col);
-				cell.is_plain() && cell.ch().is_ascii()
-			})
+		if self.scroll.blocks
+			|| self.modes.insert
+			|| self.vt.charsets[self.vt.shift] != Charset::Ascii
+			|| self.cursor.col >= self.cols
+			|| (self.cursor.wrap_pending && self.cursor.col + 1 != self.cols)
+		{
+			return false;
+		}
+		let x = self.cursor_x();
+		let (row, col) = if x > 0 {
+			(self.cursor.row, x - 1)
+		} else if self.cursor.row > 0 && self.grid[self.cursor.row - 1].wrapped {
+			(self.cursor.row - 1, self.cols - 1)
+		} else {
+			return true;
+		};
+		let line = &self.grid[row];
+		if line.known_blank(col, col + 1) {
+			return true;
+		}
+		let cell = line.cell(col);
+		cell.is_plain() && cell.ch().is_ascii()
 	}
 
 	/// Overwrites ordinary rows, dividing the input only where the cursor

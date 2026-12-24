@@ -61,6 +61,12 @@ impl Glyph {
 	}
 }
 
+/// Usage provider `id`'s logo, else (an agent of the user's own) the mark
+/// agents without one have.
+pub(super) fn logo(id: &str) -> Icon {
+	tern_surface::icons::named(&format!("provider:{id}")).unwrap_or(Icon::Sparkle)
+}
+
 /// What a click on a meter (or a button of its card) does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {

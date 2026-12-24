@@ -884,6 +884,8 @@ impl Terminal {
 		let mut env = Env::new(base_env);
 		child_env(&mut env, cwd, &shell_integration, config.term_program.as_ref());
 		env.overlay(extra);
+		#[cfg(windows)]
+		shell::share_identity_with_wsl(&mut env);
 		// Never allow callers or inherited environments to supply the token;
 		// generate a fresh random one only when armed and non-elevated.
 		env.remove(&[crate::resume::TOKEN_ENV]);
@@ -1021,9 +1023,10 @@ impl Terminal {
 	/// was held. Sent sooner, it would reach a pseudoterminal that still
 	/// echoes input itself, above where the prompt goes (zsh marks such a
 	/// partial line with an inverse `%` and starts its prompt below it).
-	/// Output that rules the prompt out there (text on or below the cursor's
-	/// row, the cursor off a row's start, the alternate screen) sends what
-	/// was held at once, as does a startup file asking a question. ^C
+	/// Output that rules the prompt out there (a command starts, text on or
+	/// below the cursor's row, the cursor off a row's start, the alternate
+	/// screen) sends what was held at once, as does a startup file asking a
+	/// question. ^C
 	/// discards what was typed, as at a prompt; with nothing typed it reaches
 	/// the program, interrupting a startup that hangs. Nothing happens on a
 	/// screen that shows anything from the cursor on, or a prompt.
@@ -1318,9 +1321,11 @@ impl Terminal {
 	}
 
 	/// Writes raw input and returns the viewport to the live screen. Writes to
-	/// an exited program are dropped. While the terminal asks a question for
-	/// `kitten ssh` (a password, say), input answers it instead of reaching
-	/// the program.
+	/// an exited program are dropped, and so are host TSP events for a
+	/// surface the program has closed since the writer saw it
+	/// ([`Screen::heard_surface_input`]). While the terminal asks a question
+	/// for `kitten ssh` (a password, say), input answers it instead of
+	/// reaching the program.
 	pub fn write(&mut self, bytes: &[u8]) {
 		self.state.screen_mut().scroll_display(i32::MIN);
 		if let Some(input) = &mut self.deferred {
@@ -1334,10 +1339,11 @@ impl Terminal {
 		if self.hold(bytes) {
 			return;
 		}
+		let bytes = self.state.screen().heard_surface_input(bytes);
 		// An Enter on an empty native prompt shows the next prompt's bar as
 		// soon as the shell accepts it.
-		self.state.screen_mut().prompt_bar_keys(bytes);
-		self.send(bytes);
+		self.state.screen_mut().prompt_bar_keys(&bytes);
+		self.send(&bytes);
 	}
 
 	/// Pastes `text` into the program from the clipboard, with the
@@ -1396,8 +1402,13 @@ impl Terminal {
 			}
 			return;
 		}
+		// Not through `write`: the user's text is no host event to drop, and
+		// what is left around one could close the bracket early.
 		let bytes = crate::encode_paste(text, self.screen().bracketed_paste());
-		self.write(&bytes);
+		let screen = self.state.screen_mut();
+		screen.scroll_display(i32::MIN);
+		screen.prompt_bar_keys(&bytes);
+		self.send(&bytes);
 	}
 
 	/// Encodes `event` with the program's current keyboard flags and

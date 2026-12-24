@@ -21,9 +21,33 @@ impl<T: Vacant + Clone> Clone for Lazy<T> {
 }
 
 impl<T: Vacant> Lazy<T> {
+	/// Vacant state, for `const` values.
+	pub const fn new() -> Self {
+		Self(None)
+	}
+
 	/// The state, when the node holds its own.
 	pub fn held_mut(&mut self) -> Option<&mut T> {
 		self.0.as_deref_mut()
+	}
+
+	/// Takes the state out, leaving the default in the box the node holds, if
+	/// any.
+	pub fn take(&mut self) -> T {
+		self.held_mut().map_or_default(std::mem::take)
+	}
+}
+
+impl<E> Lazy<Vec<E>>
+where
+	Vec<E>: Vacant,
+{
+	/// Holds `list`, in the box the node has, if any: a node whose list was
+	/// always empty gets none.
+	pub fn put(&mut self, list: Vec<E>) {
+		if self.0.is_some() || !list.is_empty() {
+			**self = list;
+		}
 	}
 }
 

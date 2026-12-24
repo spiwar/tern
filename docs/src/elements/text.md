@@ -145,6 +145,7 @@ Each semantic token draws as class `.sf-t-<token>` on the span:
 | `num` | A number in code: tabular figures in `--sf-c-num`, the code-number color. For numbers in `kv` values and text use `mono` |
 | `ins` | Inserted text: `--sf-c-ins` |
 | `del` | Deleted text: `--sf-c-del`, struck through |
+| `strike` | Struck through in the text's own color, such as a list price that isn't charged |
 | `mark` | A highlight (a search match, a selected row): a tinted background, `--accent-tint-strong` |
 | `typo` | A misspelled word: a dotted underline in `--bad`, as Tern's text fields mark one |
 | `icon` | A Nerd Font glyph at icon metrics (1.2em wide, the Nerd-patched mono face, `aria-hidden`). When the next non-empty span does not start with whitespace, it also gets `.gap-after` (a small right margin); when the text before it does not end with whitespace, `.gap-before` (a small left margin) |

@@ -41267,326 +41267,407 @@ zh-Hant = "github|actions|ci|workflows|runs|checks|builds|工作流程|執行|�
 [core.commands.new_files_block]
 en = "New files block"
 tr = "Yeni dosya gezgini bloğu"
+zh-Hans = "新建文件块"
 
 [core.commands.replace_in_project]
 en = "Replace in project…"
 tr = "Projede değiştir…"
+zh-Hans = "在项目中替换…"
 
 [core.commands.format_document]
 en = "Format document"
 tr = "Belgeyi biçimlendir"
+zh-Hans = "格式化文档"
 
 [core.commands.format_selection]
 en = "Format selection"
 tr = "Seçimi biçimlendir"
+zh-Hans = "格式化选区"
 
 [core.commands.toggle_format_on_save]
 en = "Toggle format on save"
 tr = "Kaydederken biçimlendirmeyi aç/kapat"
+zh-Hans = "开启或关闭保存时格式化"
 
 [core.commands.document_symbols]
 en = "Go to symbol in file…"
 tr = "Dosyadaki sembole git…"
+zh-Hans = "跳转到文件中的符号…"
 
 [core.commands.workspace_symbols]
 en = "Go to symbol in workspace…"
 tr = "Çalışma alanındaki sembole git…"
+zh-Hans = "跳转到工作区中的符号…"
 
 [core.commands.toggle_vim_mode]
 en = "Toggle Vim mode"
 tr = "Vim modunu aç/kapat"
+zh-Hans = "切换 Vim 模式"
 
 [core.commands.insert_snippet]
 en = "Insert snippet…"
 tr = "Kod parçacığı ekle…"
+zh-Hans = "插入代码片段…"
 
 [core.commands.navigate_back]
 en = "Navigate back"
 tr = "Geri git"
+zh-Hans = "导航后退"
 
 [core.commands.navigate_forward]
 en = "Navigate forward"
 tr = "İleri git"
+zh-Hans = "导航前进"
 
 [core.commands.toggle_lsp]
 en = "Toggle Language Server (LSP)"
 tr = "Dil sunucusunu (LSP) aç/kapat"
+zh-Hans = "开启或关闭语言服务器 (LSP)"
 
 [core.commands.restart_lsp]
 en = "Restart Language Server"
 tr = "Dil sunucusunu yeniden başlat"
+zh-Hans = "重启语言服务器"
 
 [core.commands.lsp_go_to_definition]
 en = "Go to Definition"
 tr = "Tanıma git"
+zh-Hans = "转到定义"
 
 [core.commands.lsp_go_to_type_definition]
 en = "Go to Type Definition"
 tr = "Tür tanımına git"
+zh-Hans = "转到类型定义"
 
 [core.commands.lsp_go_to_implementation]
 en = "Go to Implementation"
 tr = "Gerçeklemeye git"
+zh-Hans = "转到实现"
 
 [core.commands.lsp_find_references]
 en = "Find References"
 tr = "Kullanıldığı yerleri bul"
+zh-Hans = "查找引用"
 
 [core.commands.lsp_rename_symbol]
 en = "Rename Symbol"
 tr = "Sembolü yeniden adlandır"
+zh-Hans = "重命名符号"
 
 [core.commands.lsp_code_actions]
 en = "Code Actions"
 tr = "Kod eylemleri"
+zh-Hans = "代码操作"
 
 [core.commands.lsp_hover]
 en = "Hover"
 tr = "İmleç altındaki bilgiyi göster"
+zh-Hans = "显示悬停信息"
 
 [core.commands.lsp_next_diagnostic]
 en = "Next Diagnostic"
 tr = "Sonraki tanılama iletisi"
+zh-Hans = "下一个诊断问题"
 
 [core.commands.lsp_prev_diagnostic]
 en = "Previous Diagnostic"
 tr = "Önceki tanılama iletisi"
+zh-Hans = "上一个诊断问题"
 
 [core.commands.lsp_trigger_completion]
 en = "Trigger Autocomplete"
 tr = "Otomatik tamamlamayı başlat"
+zh-Hans = "触发自动补全"
 
 [core.commands.inline_ai_edit]
 en = "Inline AI edit…"
 tr = "Yapay zekâ ile yerinde düzenle…"
+zh-Hans = "行内 AI 编辑…"
 
 [core.commands.toggle_edit_predictions]
 en = "Toggle edit predictions"
 tr = "Düzenleme önerilerini aç/kapat"
+zh-Hans = "开启或关闭编辑预测"
 
 [core.commands.trigger_edit_prediction]
 en = "Trigger edit prediction"
 tr = "Düzenleme önerisi iste"
+zh-Hans = "触发编辑预测"
 
 [core.palette.symbols]
 en = "Symbols"
 tr = "Semboller"
+zh-Hans = "符号"
 
 [core.palette.workspace]
 en = "Workspace"
 tr = "Çalışma alanı"
+zh-Hans = "工作区"
 
 [core.palette.workspace_symbols]
 en = "Workspace Symbols"
 tr = "Çalışma alanı sembolleri"
+zh-Hans = "工作区符号"
 
 [core.palette.go_to_symbol]
 en = "Go to symbol in file… (> for commands)"
 tr = "Dosyadaki sembole git… (komutlar için >)"
+zh-Hans = "跳转到文件中的符号…（输入 > 执行命令）"
 
 [core.palette.go_to_workspace_symbol]
 en = "Go to symbol in workspace… (> for commands)"
 tr = "Çalışma alanındaki sembole git… (komutlar için >)"
+zh-Hans = "跳转到工作区中的符号…（输入 > 执行命令）"
 
 [core.palette.no_open_file]
 en = "No open text file"
 tr = "Açık metin dosyası yok"
+zh-Hans = "没有已打开的文本文件"
 
 [core.palette.focus_file]
 en = "Focus a text file block to jump to its document symbols."
 tr = "Dosyadaki sembollere gitmek için bir metin dosyası seçin."
+zh-Hans = "聚焦任意文本文件块，即可跳转至其中的文档符号。"
 
 [core.palette.index_failed]
 en = "Cannot index symbols"
 tr = "Semboller dizine eklenemedi"
+zh-Hans = "无法索引符号"
 
 [core.palette.indexing_workspace]
 en = "Indexing workspace symbols…"
 tr = "Çalışma alanı sembolleri dizine ekleniyor…"
+zh-Hans = "正在索引工作区符号…"
 
 [core.palette.indexing]
 en = "Indexing…"
 tr = "Dizine ekleniyor…"
+zh-Hans = "正在索引…"
 
 [core.palette.symbol_count]
 en = "{count} symbols"
 tr = "{count} sembol"
+zh-Hans = "{count} 个符号"
 
 [core.search.case_on]
 en = "Match Case: on"
 tr = "Büyük/küçük harf eşleştirme açık"
+zh-Hans = "区分大小写：开启"
 
 [core.search.case_off]
 en = "Match Case: off (an uppercase letter in the query still counts)"
 tr = "Büyük/küçük harf eşleştirme kapalı. Aramada büyük harf kullanırsanız harf büyüklüğü yine dikkate alınır."
+zh-Hans = "区分大小写：关闭（若查询中包含大写字母仍区分大小写）"
 
 [core.search.options]
 en = "Search options"
 tr = "Arama seçenekleri"
+zh-Hans = "搜索选项"
 
 [core.search.match_case]
 en = "Match Case"
 tr = "Büyük/küçük harf eşleştir"
+zh-Hans = "区分大小写"
 
 [core.search.whole_word]
 en = "Match Whole Word"
 tr = "Tam sözcük eşleştir"
+zh-Hans = "全字匹配"
 
 [core.search.regex]
 en = "Use Regular Expression"
 tr = "Düzenli ifade kullan"
+zh-Hans = "使用正则表达式"
 
 [core.search.replace]
 en = "Replace"
 tr = "Değiştir"
+zh-Hans = "替换"
 
 [core.search.filters]
 en = "Files to Include and Exclude"
 tr = "Dahil edilecek ve hariç tutulacak dosyalar"
+zh-Hans = "要包含和排除的文件"
 
 [core.search.replace_hint]
 en = "Replace with ($1 for a regex group)"
 tr = "Yeni metin (düzenli ifade grubu için $1)"
+zh-Hans = "替换为（使用 $1 引用正则捕获组）"
 
 [core.search.replace_with]
 en = "Replace with"
 tr = "Yeni metin"
+zh-Hans = "替换为"
 
 [core.search.cancel]
 en = "Cancel"
 tr = "İptal"
+zh-Hans = "取消"
 
 [core.search.replace_all]
 en = "Replace All"
 tr = "Tümünü değiştir"
+zh-Hans = "全部替换"
 
 [core.search.include_hint]
 en = "Include: *.rs, crates/**"
 tr = "Dahil et: *.rs, crates/**"
+zh-Hans = "包含：*.rs, crates/**"
 
 [core.search.exclude_hint]
 en = "Exclude: target/**"
 tr = "Hariç tut: target/**"
+zh-Hans = "排除：target/**"
 
 [core.search.include]
 en = "Files to include"
 tr = "Dahil edilecek dosyalar"
+zh-Hans = "要包含的文件"
 
 [core.search.exclude]
 en = "Files to exclude"
 tr = "Hariç tutulacak dosyalar"
+zh-Hans = "要排除的文件"
 
 [core.search.hidden]
 en = "Search Hidden and Ignored Files"
 tr = "Gizli ve yok sayılan dosyalarda ara"
+zh-Hans = "搜索隐藏和被忽略的文件"
 
 [core.search.matches]
 en = "Matches"
 tr = "Eşleşmeler"
+zh-Hans = "匹配项"
 
 [core.search.replace_file_hint]
 en = "Replace the matches in this file"
 tr = "Bu dosyadaki eşleşmeleri değiştir"
+zh-Hans = "替换此文件中的匹配项"
 
 [core.search.replace_file]
 en = "Replace in file"
 tr = "Dosyada değiştir"
+zh-Hans = "在文件中替换"
 
 [core.search.remove]
 en = "Remove from the results"
 tr = "Sonuçlardan kaldır"
+zh-Hans = "从结果中移除"
 
 [core.search.replace_line_hint]
 en = "Replace the matches on this line"
 tr = "Bu satırdaki eşleşmeleri değiştir"
+zh-Hans = "替换此行中的匹配项"
 
 [core.search.replace_line]
 en = "Replace on line"
 tr = "Satırda değiştir"
+zh-Hans = "替换此行"
 
 [core.search.open_updated]
 en = "{count, plural, =1 {# open file updated} other {# open files updated}} (undoable with {shortcut})"
 tr = "{count, plural, other {# açık dosya güncellendi}} ({shortcut} ile geri alınabilir)"
+zh-Hans = "{count, plural, other {已更新 # 个打开的文件}}（按 {shortcut} 可撤销）"
 
 [core.search.open_updated_unbound]
 en = "{count, plural, =1 {# open file updated} other {# open files updated}} (undoable)"
 tr = "{count, plural, other {# açık dosya güncellendi}} (geri alınabilir)"
+zh-Hans = "{count, plural, other {已更新 # 个打开的文件}}（可撤销）"
 
 [core.search.replaced]
 en = "Replaced {count, plural, =1 {# match} other {# matches}} in {files, plural, =1 {# file} other {# files}}"
 tr = "{files, plural, other {# dosyada}} {count, plural, other {# eşleşme}} değiştirildi"
+zh-Hans = "已在 {files, plural, other {# 个文件}}中替换 {count, plural, other {# 处匹配项}}"
 
 [core.search.replace_failed]
 en = "Replaced {count, plural, =1 {# match} other {# matches}}, {failed} failed"
 tr = "{count, plural, other {# eşleşme değiştirildi}}, {failed} değişiklik başarısız oldu"
+zh-Hans = "已替换 {count, plural, other {# 处匹配项}}，{failed} 处失败"
 
 [core.search.search_in]
 en = "Search in {place}"
 tr = "{place} içinde ara"
+zh-Hans = "在 {place} 中搜索"
 
 [core.search.empty_folder]
 en = "No matches in {place}"
 tr = "{place} içinde eşleşme yok"
+zh-Hans = "在 {place} 中未找到匹配项"
 
 [core.search.empty_project]
 en = "No matches in the project"
 tr = "Projede eşleşme yok"
+zh-Hans = "在项目中未找到匹配项"
 
 [core.search.replace_shortcut]
 en = "Replace  {keys}"
 tr = "Değiştir  {keys}"
+zh-Hans = "替换  {keys}"
 
 [core.search.open_beside]
 en = "{keys} Open to the side"
 tr = "{keys} Yan tarafta aç"
+zh-Hans = "{keys} 在侧边打开"
 
 [core.search.searching]
 en = "Searching…"
 tr = "Aranıyor…"
+zh-Hans = "正在搜索…"
 
 [core.search.progress]
 en = "Searching… {tally}"
 tr = "Aranıyor… {tally}"
+zh-Hans = "正在搜索… {tally}"
 
 [core.search.tally]
 en = "{count, plural, =1 {# match} other {# matches}} in {files, plural, =1 {# file} other {# files}}"
 tr = "{files, plural, other {# dosyada}} {count, plural, other {# eşleşme}}"
+zh-Hans = "{count, plural, other {# 处匹配项}}（共 {files, plural, other {# 个文件}}）"
 
 [core.search.capped]
 en = "First {tally}"
 tr = "İlk sonuçlar · {tally}"
+zh-Hans = "仅显示前 {tally}"
 
 [core.search.confirm]
 en = "Replace {count, plural, =1 {# match} other {# matches}} in {files, plural, =1 {# file} other {# files}}?"
 tr = "{files, plural, other {# dosyada}} {count, plural, other {# eşleşme}} değiştirilsin mi?"
+zh-Hans = "要在 {files, plural, other {# 个文件}}中替换 {count, plural, other {# 处匹配项}}吗？"
 
 [core.update_view.check_hourly]
 en = "Check for Tern updates every hour and download them in the background."
 tr = "Tern güncellemelerini saatte bir denetler ve arka planda indirir."
+zh-Hans = "每小时检查一次 Tern 更新，并在后台自动下载。"
 
 [core.update_view.install_on_quit]
 en = "Tern installs downloaded updates when you quit."
 tr = "Tern, indirilen güncellemeleri uygulamadan çıktığınızda yükler."
+zh-Hans = "Tern 会在退出时自动安装已下载的更新。"
 
 [core.update_view.manual_update]
 en = "Choose Check for updates to download a new build, then Restart to update to install it."
 tr = "Yeni sürümü indirmek için “Güncellemeleri kontrol et” seçeneğini kullanın. Ardından “Güncellemek için yeniden başlat”ı seçin."
+zh-Hans = "选择“检查更新”以下载新版本，然后选择“重启以更新”完成安装。"
 
 [core.update_view.keep_tools_updated]
 en = "Keep Tern’s managed tools up to date in the background."
 tr = "Tern’in yönettiği araçları arka planda güncel tutar."
+zh-Hans = "在后台保持 Tern 托管工具为最新版本。"
 
 [core.update_view.install_tools]
 en = "Tern installs new builds of omp, ovnfs and ABKit as it finds them."
 tr = "Tern, omp, ovnfs ve ABKit için yeni sürüm bulduğunda otomatik olarak yükler."
+zh-Hans = "Tern 会在发现新版本时自动安装 omp、ovnfs 和 ABKit。"
 
 [core.update_view.manual_tools]
 en = "Tern still manages these tools. Choose Check for updates in a tool’s section to install a new build."
 tr = "Bu araçları Tern yönetmeye devam eder. Yeni sürüm yüklemek için ilgili aracın bölümünde “Güncellemeleri Denetle” seçeneğini kullanın."
+zh-Hans = "这些工具仍由 Tern 托管。在对应工具区域选择“检查更新”即可安装新版本。"
 
 [core.update_view.whats_new_hint]
 en = "Open the release notes of the versions you skipped once Tern starts on a new one. The palette's What's new shows them any time."
 tr = "Güncellemeden sonraki ilk açılışta atladığınız sürümlerin notlarını gösterir. Sürüm notlarına komut paletinden de ulaşabilirsiniz."
+zh-Hans = "Tern 更新并启动至新版本时，打开期间跳过版本的发行说明；也可随时通过命令面板中的“新版亮点：发行说明”查看。"
 
 [core.commands.agent_inspector]
 en = "Show/hide Agent Inspector"

@@ -251,7 +251,7 @@ impl Mirror {
 		self.term.pump();
 		for update in updates {
 			match update {
-				Update::History { pane, bytes } if pane == self.pane => {
+				Update::History { pane, bytes, .. } if pane == self.pane => {
 					self
 						.term
 						.screen_mut()

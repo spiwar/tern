@@ -279,6 +279,14 @@ end
 
 -- ------------------------------------------------------------------- units & formatting
 
+-- `text` in place of `slot`, as written: `%` is special in a `gsub`
+-- replacement string, and translated labels, process names and filters hold it.
+local function fill(tmpl: string, slot: string, text: string): string
+	return (string.gsub(tmpl, slot, function()
+		return text
+	end))
+end
+
 local function formatSize(bytes: number): string
 	local value = math.max(0, bytes)
 	local unit = 1
@@ -422,7 +430,7 @@ local function processFacts(p: any): string
 		local par = procByPid[p.parent]
 		local pName = if par then " (" .. par.name .. ")" else ""
 		local s = string.gsub(labels.factParent or "parent __P____N__", "__P__", tostring(p.parent))
-		s = string.gsub(s, "__N__", pName)
+		s = fill(s, "__N__", pName)
 		table.insert(out, s)
 	end
 	if p.user then
@@ -914,7 +922,7 @@ local function buildMeters(): any
 	local function sortByLabel(colCode: string): string
 		local col = colByCode[colCode]
 		local lbl = if col then string.gsub(col.label, "^%% ", "") else colCode
-		return (string.gsub(labels.sortByCard or "Sort by __VAL__", "__VAL__", lbl))
+		return fill(labels.sortByCard or "Sort by __VAL__", "__VAL__", lbl)
 	end
 	local function traceAt(idx: number): { number }
 		local out = {}
@@ -1120,8 +1128,8 @@ local function buildFrame(): any
 	local sortCode = block.sort or "cpu"
 	local col = colByCode[sortCode]
 	local by = if col then string.gsub(col.label, "^%% ", "") else sortCode
-	local sortTitle = string.gsub(labels.sortByTitle or "Sort by __BY__ (__ORD__)", "__BY__", by)
-	sortTitle = string.gsub(sortTitle, "__ORD__", if block.descending ~= false then (labels.biggestFirst or "biggest first") else (labels.smallestFirst or "smallest first"))
+	local sortTitle = fill(labels.sortByTitle or "Sort by __BY__ (__ORD__)", "__BY__", by)
+	sortTitle = fill(sortTitle, "__ORD__", if block.descending ~= false then (labels.biggestFirst or "biggest first") else (labels.smallestFirst or "smallest first"))
 	local ivIdx = math.clamp((settings.interval or 0) + 1, 1, #INTERVALS)
 	local detail = buildDetail(picked)
 	return {
@@ -1138,7 +1146,7 @@ local function buildFrame(): any
 		every = formatEvery(INTERVALS[ivIdx]),
 		paused = settings.paused == true,
 		pauseLabel = if settings.paused then labels.resumeUpdates else labels.pauseUpdates,
-		filterLabel = if st.query == "" then labels.filter else (string.gsub(labels.filterOf or "Filter: __VAL__", "__VAL__", st.query)),
+		filterLabel = if st.query == "" then labels.filter else fill(labels.filterOf or "Filter: __VAL__", "__VAL__", st.query),
 		sortLabel = by,
 		sortTitle = sortTitle,
 		meters = buildMeters(),

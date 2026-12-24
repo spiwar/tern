@@ -17820,51 +17820,6 @@ vi = "Gộp chung trên {value} tài khoản"
 zh-Hans = "由 {value} 个账号共享"
 zh-Hant = "由 {value} 個帳號共享"
 
-[widgets.cards_usage.provider]
-en = "provider:{id}"
-ar = "provider:{id}"
-bg = "provider:{id}"
-bn = "প্রোভাইডার:{id}"
-cs = "provider:{id}"
-da = "provider:{id}"
-de = "provider:{id}"
-el = "provider:{id}"
-es = "proveedor:{id}"
-et = "provider:{id}"
-fa = "provider:{id}"
-fi = "tarjoaja: {id}"
-fil = "provider:{id}"
-fr = "provider:{id}"
-he = "ספק:{id}"
-hi = "provider:{id}"
-hr = "provider:{id}"
-hu = "provider:{id}"
-id = "provider:{id}"
-it = "provider:{id}"
-ja = "provider:{id}"
-kk = "provider:{id}"
-ko = "provider:{id}"
-lt = "teikėjas:{id}"
-ms = "provider:{id}"
-nb = "provider:{id}"
-nl = "provider:{id}"
-pl = "provider:{id}"
-pt-BR = "provedor:{id}"
-pt-PT = "fornecedor:{id}"
-ro = "provider:{id}"
-ru = "provider:{id}"
-si = "provider:{id}"
-sk = "provider:{id}"
-sr = "provider:{id}"
-sv = "provider:{id}"
-th = "provider:{id}"
-tr = "sağlayıcı:{id}"
-uk = "provider:{id}"
-ur = "provider:{id}"
-vi = "provider:{id}"
-zh-Hans = "provider:{id}"
-zh-Hant = "provider:{id}"
-
 [widgets.cards_usage.refresh_usage]
 en = "Refresh usage"
 ar = "تحديث بيانات الاستخدام"
@@ -21509,51 +21464,6 @@ ur = "کوئی ایجنٹ کام نہیں کر رہا"
 vi = "Không có tác nhân nào đang làm việc"
 zh-Hans = "没有正在运行的智能体"
 zh-Hant = "沒有正在執行的智慧代理"
-
-[widgets.face.provider]
-en = "provider:{id}"
-ar = "provider:{id}"
-bg = "provider:{id}"
-bn = "প্রোভাইডার:{id}"
-cs = "provider:{id}"
-da = "provider:{id}"
-de = "provider:{id}"
-el = "provider:{id}"
-es = "proveedor:{id}"
-et = "provider:{id}"
-fa = "provider:{id}"
-fi = "tarjoaja: {id}"
-fil = "provider:{id}"
-fr = "provider:{id}"
-he = "ספק:{id}"
-hi = "provider:{id}"
-hr = "provider:{id}"
-hu = "provider:{id}"
-id = "provider:{id}"
-it = "provider:{id}"
-ja = "provider:{id}"
-kk = "provider:{id}"
-ko = "provider:{id}"
-lt = "teikėjas:{id}"
-ms = "provider:{id}"
-nb = "provider:{id}"
-nl = "provider:{id}"
-pl = "provider:{id}"
-pt-BR = "provedor:{id}"
-pt-PT = "fornecedor:{id}"
-ro = "provider:{id}"
-ru = "провайдер:{id}"
-si = "provider:{id}"
-sk = "poskytovateľ:{id}"
-sr = "provider:{id}"
-sv = "provider:{id}"
-th = "provider:{id}"
-tr = "sağlayıcı:{id}"
-uk = "provider:{id}"
-ur = "provider:{id}"
-vi = "provider:{id}"
-zh-Hans = "提供方:{id}"
-zh-Hant = "提供方:{id}"
 
 [widgets.face.reading_usage_from_omp]
 en = "Reading usage from omp…"
@@ -41220,51 +41130,6 @@ vi = "Tài khoản"
 zh-Hans = "账户"
 zh-Hant = "帳戶"
 
-[widgets.skins_usage.provider]
-en = "provider:{provider}"
-ar = "provider:{provider}"
-bg = "provider:{provider}"
-bn = "প্রোভাইডার:{provider}"
-cs = "poskytovatel:{provider}"
-da = "udbyder:{provider}"
-de = "provider:{provider}"
-el = "πάροχος:{provider}"
-es = "provider:{provider}"
-et = "provider:{provider}"
-fa = "ارائه‌دهنده:{provider}"
-fi = "tarjoaja: {provider}"
-fil = "provider:{provider}"
-fr = "fournisseur:{provider}"
-he = "ספק:{provider}"
-hi = "provider:{provider}"
-hr = "provider:{provider}"
-hu = "szolgáltató:{provider}"
-id = "penyedia:{provider}"
-it = "fornitore:{provider}"
-ja = "プロバイダー: {provider}"
-kk = "провайдер:{provider}"
-ko = "제공업체:{provider}"
-lt = "teikėjas:{provider}"
-ms = "penyedia:{provider}"
-nb = "provider:{provider}"
-nl = "provider:{provider}"
-pl = "provider:{provider}"
-pt-BR = "provedor:{provider}"
-pt-PT = "fornecedor:{provider}"
-ro = "furnizor:{provider}"
-ru = "провайдер:{provider}"
-si = "සැපයුම්කරු:{provider}"
-sk = "poskytovateľ:{provider}"
-sr = "provider:{provider}"
-sv = "leverantör:{provider}"
-th = "provider:{provider}"
-tr = "sağlayıcı:{provider}"
-uk = "постачальник:{provider}"
-ur = "فراہم کنندہ:{provider}"
-vi = "nhà cung cấp:{provider}"
-zh-Hans = "提供商：{provider}"
-zh-Hant = "提供商：{provider}"
-
 [widgets.skins_usage.rings]
 en = "Rings"
 ar = "حلقات"
@@ -41538,343 +41403,429 @@ zh-Hant = "程序所在的主機沒有回應"
 [widgets.cards_agents.here]
 en = "Here"
 tr = "Burada"
+zh-Hans = "当前位置"
 
 [widgets.cards_agents.parked]
 en = "Parked"
 tr = "Kenara alınmış"
+zh-Hans = "已搁置"
 
 [widgets.cards_git.cherry_picking]
 en = "Cherry-picking"
 tr = "Cherry-pick sürüyor"
+zh-Hans = "正在拣选"
 
 [widgets.cards_git.merging]
 en = "Merging"
 tr = "Birleştiriliyor"
+zh-Hans = "正在合并"
 
 [widgets.cards_git.rebasing]
 en = "Rebasing"
 tr = "Rebase sürüyor"
+zh-Hans = "正在变基"
 
 [widgets.cards_git.reverting]
 en = "Reverting"
 tr = "Geri alınıyor"
+zh-Hans = "正在还原"
 
 [widgets.cards_load.load_unavailable]
 en = "This system keeps no load average. The CPU widget shows how busy the processor is."
 tr = "Bu sistem ortalama yükü ölçmüyor. İşlemci kullanımını CPU bileşeninde görebilirsiniz."
+zh-Hans = "此系统不记录平均负载。CPU 小组件会显示处理器的繁忙程度。"
 
 [widgets.cards_load.running_count]
 en = "{running} of {total}"
 tr = "{running} iş parçacığı / {total} çekirdek"
+zh-Hans = "{running} 个线程 / {total} 核"
 
 [widgets.cards_load.show_processes]
 en = "Show processes"
 tr = "İşlemleri göster"
+zh-Hans = "显示进程"
 
 [widgets.cards_lsp.copy_error]
 en = "Copy error"
 tr = "Hatayı kopyala"
+zh-Hans = "复制错误信息"
 
 [widgets.cards_lsp.disable]
 en = "Disable servers"
 tr = "Sunucuları kapat"
+zh-Hans = "禁用服务器"
 
 [widgets.cards_lsp.disable_all]
 en = "Disable language servers for all files"
 tr = "Dil sunucularını tüm dosyalar için kapat"
+zh-Hans = "对所有文件禁用语言服务器"
 
 [widgets.cards_lsp.enable]
 en = "Enable servers"
 tr = "Sunucuları aç"
+zh-Hans = "启用服务器"
 
 [widgets.cards_lsp.enable_all]
 en = "Enable language servers for all files"
 tr = "Dil sunucularını tüm dosyalar için aç"
+zh-Hans = "对所有文件启用语言服务器"
 
 [widgets.cards_lsp.host]
 en = "Host"
 tr = "Ana makine"
+zh-Hans = "主机"
 
 [widgets.cards_lsp.not_reported]
 en = "Not reported"
 tr = "Bildirilmedi"
+zh-Hans = "未报告"
 
 [widgets.cards_lsp.overrides_disabled]
 en = "Disabled in server overrides. Change the override in Settings."
 tr = "Bu sunucu, sunucuya özel ayarlarda kapalı. Ayarlar’dan açabilirsiniz."
+zh-Hans = "已在服务器覆盖设置中禁用。请在“设置”中修改覆盖项。"
 
 [widgets.cards_lsp.reconnect]
 en = "Reconnect the host to manage this server."
 tr = "Bu sunucuyu yönetmek için ana makineye yeniden bağlanın."
+zh-Hans = "请重新连接主机以管理此服务器。"
 
 [widgets.cards_lsp.restart]
 en = "Restart server"
 tr = "Sunucuyu yeniden başlat"
+zh-Hans = "重启服务器"
 
 [widgets.cards_lsp.retry]
 en = "Retry server"
 tr = "Yeniden dene"
+zh-Hans = "重试启动服务器"
 
 [widgets.cards_lsp.server]
 en = "Server"
 tr = "Sunucu"
+zh-Hans = "服务器"
 
 [widgets.cards_lsp.server_error]
 en = "Server error"
 tr = "Sunucu hatası"
+zh-Hans = "服务器错误"
 
 [widgets.cards_lsp.settings]
 en = "Open language server settings"
 tr = "Dil sunucusu ayarlarını aç"
+zh-Hans = "打开语言服务器设置"
 
 [widgets.cards_lsp.start]
 en = "Start server"
 tr = "Sunucuyu başlat"
+zh-Hans = "启动服务器"
 
 [widgets.cards_lsp.status_error]
 en = "Error"
 tr = "Hata"
+zh-Hans = "错误"
 
 [widgets.cards_lsp.status_off]
 en = "Off"
 tr = "Kapalı"
+zh-Hans = "关闭"
 
 [widgets.cards_lsp.status_ready]
 en = "Ready"
 tr = "Hazır"
+zh-Hans = "就绪"
 
 [widgets.cards_lsp.status_starting]
 en = "Starting"
 tr = "Başlatılıyor"
+zh-Hans = "正在启动"
 
 [widgets.cards_lsp.status_stopped]
 en = "Stopped"
 tr = "Durduruldu"
+zh-Hans = "已停止"
 
 [widgets.cards_lsp.status_waiting]
 en = "Waiting"
 tr = "Bekliyor"
+zh-Hans = "等待中"
 
 [widgets.cards_lsp.title]
 en = "Language server"
 tr = "Dil sunucusu"
+zh-Hans = "语言服务器"
 
 [widgets.cards_lsp.unknown_host]
 en = "Unknown host"
 tr = "Bilinmeyen ana makine"
+zh-Hans = "未知主机"
 
 [widgets.cards_lsp.wait_for_status]
 en = "Waiting for the host to report server status."
 tr = "Ana makinenin sunucu durumunu bildirmesi bekleniyor."
+zh-Hans = "正在等待主机报告服务器状态。"
 
 [widgets.cards_lsp.workspace]
 en = "Workspace"
 tr = "Çalışma alanı"
+zh-Hans = "工作区"
 
 [widgets.cards_memory.used]
 en = "Used"
 tr = "Kullanılan"
+zh-Hans = "已用"
 
 [widgets.cards_run.earlier_in_pane]
 en = "Earlier in this pane"
 tr = "Bu bölmedeki önceki komutlar"
+zh-Hans = "此窗格中的较早命令"
 
 [widgets.cards_run.interrupt]
 en = "Interrupt"
 tr = "Durdur"
+zh-Hans = "中断"
 
 [widgets.cards_run.show_output]
 en = "Show output"
 tr = "Çıktıyı göster"
+zh-Hans = "显示输出"
 
 [widgets.cards_size.zoomed]
 en = "Zoomed"
 tr = "Yakınlaştırılmış"
+zh-Hans = "已放大"
 
 [widgets.cards_usage.across_accounts]
 en = " across {n} accounts"
 tr = " · {n} hesapta"
+zh-Hans = "，共 {n} 个账号"
 
 [widgets.cards_usage.limits]
 en = "Limits"
 tr = "Kotalar"
+zh-Hans = "用量上限"
 
 [widgets.cards_usage.next_reset]
 en = " · next reset in {reset}"
 tr = " · {reset} sonra yenilenir"
+zh-Hans = " · {reset}后重置"
 
 [widgets.cards_usage.spent]
 en = " · {n} spent"
 tr = " · {n} hesabın kotası dolu"
+zh-Hans = " · {n} 个已用完"
 
 [widgets.cards_usage.spent_inline]
 en = ", {n} spent"
 tr = ", {n} hesabın kotası dolu"
+zh-Hans = "，其中 {n} 个已用完"
 
 [widgets.cards_version.release_notes]
 en = "Release notes"
 tr = "Sürüm notları"
+zh-Hans = "发行说明"
 
 [widgets.disk.mount_point]
 en = "Mounted at"
 tr = "Bağlantı noktası"
+zh-Hans = "挂载于"
 
 [widgets.disk.shared_with]
 en = "Shares space with"
 tr = "Ortak alan kullanan birimler"
+zh-Hans = "共享空间："
 
 [widgets.pane.columns_by_rows]
 en = "Columns × rows"
 tr = "Sütun × satır"
+zh-Hans = "列数 × 行数"
 
 [widgets.pane.dimensions]
 en = "Dimensions"
 tr = "Boyutlar"
+zh-Hans = "尺寸"
 
 [widgets.pane.format_and_size]
 en = "Format and file size"
 tr = "Biçim ve dosya boyutu"
+zh-Hans = "格式和文件大小"
 
 [widgets.pane.image_frame]
 en = "Frame"
 tr = "Kare"
+zh-Hans = "帧"
 
 [widgets.pane.model_3d]
 en = "3D model"
 tr = "3B model"
+zh-Hans = "3D 模型"
 
 [widgets.pane.pixel_under_pointer]
 en = "Pixel under the pointer  {shortcut} copies its color"
 tr = "İşaretçinin altındaki piksel · Rengi kopyala {shortcut}"
+zh-Hans = "指针下的像素 — 按 {shortcut} 复制颜色"
 
 [widgets.pane.pixel_under_pointer_plain]
 en = "Pixel under the pointer"
 tr = "İşaretçinin altındaki piksel"
+zh-Hans = "指针下的像素"
 
 [widgets.pane.primitives]
 en = "Primitives"
 tr = "Temel şekiller"
+zh-Hans = "图元"
 
 [widgets.pane.vertices]
 en = "Vertices"
 tr = "Köşeler"
+zh-Hans = "顶点"
 
 [widgets.cards_git.step]
 en = " · step {at} of {of}"
 tr = " · Adım {at}/{of}"
+zh-Hans = " · 第 {at}/{of} 步"
 
 [widgets.cards_usage.resets_in]
 en = " (resets in {reset})"
 tr = " ({reset} sonra yenilenir)"
+zh-Hans = "（{reset}后重置）"
 
 [widgets.face.across_accounts]
 en = " across {count} accounts"
 tr = " · {count} hesapta"
+zh-Hans = "，共 {count} 个账号"
 
 [widgets.face.last_refresh]
 en = "\nLast refresh: {why}"
 tr = "\nSon yenileme · {why}"
+zh-Hans = "\n上次刷新：{why}"
 
 [widgets.face.resets_in]
 en = ", resets in {time}"
 tr = ", {time} sonra yenilenir"
+zh-Hans = "，{time}后重置"
 
 [widgets.face.window_usage]
 en = "\n{name}: {usage} used"
 tr = "\n{name} · Kullanılan {usage}"
+zh-Hans = "\n{name}：已用 {usage}"
 
 [widgets.skins_cpu.load]
 en = "\nLoad {one} {five} {fifteen}"
 tr = "\nYük {one} {five} {fifteen}"
+zh-Hans = "\n负载 {one} {five} {fifteen}"
 
 [widgets.skins_gpu.memory_in_use]
 en = ", {size} of memory in use"
 tr = ", {size} bellek kullanımda"
+zh-Hans = "，已用显存 {size}"
 
 [widgets.skins_lines.command_count]
 en = "\n{n} {count, plural, =1 {command} other {commands}}"
 tr = "\n{n} {count, plural, one {komut} other {komut}}"
+zh-Hans = "\n{n} {count, plural, other {条命令}}"
 
 [widgets.skins_lines.failed_count]
 en = ", {n} failed"
 tr = ", {n} başarısız"
+zh-Hans = "，{n} 条失败"
 
 [widgets.skins_lines.full]
 en = ", full at {limit} (the oldest go)"
 tr = ", {limit} satır sınırına ulaşıldı (en eski satırlar silinir)"
+zh-Hans = "，已达上限 {limit}（最早的行将被移除）"
 
 [widgets.skins_lines.limit_usage]
 en = ", {share} of {limit}"
 tr = ", {limit} satır sınırının {share} kadarı dolu"
+zh-Hans = "，占 {limit} 的 {share}"
 
 [widgets.skins_lines.line]
 en = "line"
 tr = "satır"
+zh-Hans = "行"
 
 [widgets.skins_lines.line_plural]
 en = "lines"
 tr = "satır"
+zh-Hans = "行"
 
 [widgets.skins_lines.one_running]
 en = ", one running"
 tr = ", 1 komut çalışıyor"
+zh-Hans = "，1 条正在运行"
 
 [widgets.skins_lines.viewing_lines_up]
 en = "\nViewing {n} lines up"
 tr = "\nGörünüm {n} satır yukarıda"
+zh-Hans = "\n正在向上回看 {n} 行"
 
 [widgets.skins_lines.viewing_one_line_up]
 en = "\nViewing 1 line up"
 tr = "\nGörünüm 1 satır yukarıda"
+zh-Hans = "\n正在向上回看 1 行"
 
 [widgets.skins_lines.viewing_top]
 en = "\nViewing the top"
 tr = "\nEn üst satır görüntüleniyor"
+zh-Hans = "\n正在查看顶部"
 
 [widgets.skins_memory.pressure_hint]
 en = "\nPressure {word}"
 tr = "\nBellek baskısı · {word}"
+zh-Hans = "\n内存压力：{word}"
 
 [widgets.skins_network.peak]
 en = "\nPeak {down} down, {up} up in the last {secs} s"
 tr = "\nSon {secs} sn içinde en yüksek hız · {down} indirme, {up} yükleme"
+zh-Hans = "\n最近 {secs} 秒峰值：下载 {down}，上传 {up}"
 
 [widgets.skins_size.pane_count]
 en = " · pane {index} of {total}"
 tr = " · Bölme {index}/{total}"
+zh-Hans = " · 窗格 {index} / {total}"
 
 [widgets.cards_cpu.physical_cores]
 en = "{n} physical"
 tr = "{n} fiziksel çekirdek"
+zh-Hans = "{n} 个物理核"
 
 [widgets.cards_gpu.cores]
 en = "{cores}-core GPU"
 tr = "{cores} çekirdekli GPU"
+zh-Hans = "{cores} 核 GPU"
 
 [widgets.skins_cpu.peak_and_average]
 en = "\nPeak {peak}, average {mean} over the last {secs} s"
 tr = "\nSon {secs} sn · En yüksek {peak}, ortalama {mean}"
+zh-Hans = "\n最近 {secs} 秒峰值 {peak}，平均 {mean}"
 
 [widgets.skins_memory.breakdown_hint]
 en = "\nApp {app} · wired {wired} · compressed {compressed} · cached files {cached}"
 tr = "\nUygulamalar {app} · Ayrılmış {wired} · Sıkıştırılmış {compressed} · Önbellekteki dosyalar {cached}"
+zh-Hans = "\n应用 {app} · 常驻内存 {wired} · 已压缩 {compressed} · 文件缓存 {cached}"
 
 [widgets.skins_size.small_grid]
 en = " · smaller than 80 × 24"
 tr = " · 80 × 24 boyutundan küçük"
+zh-Hans = " · 小于 80 × 24"
 
 [widgets.skins_size.zoomed]
 en = " (zoomed)"
 tr = " (yakınlaştırılmış)"
+zh-Hans = "（已放大）"
 
 [widgets.face.waiting]
 en = "{n} waiting"
 tr = "{n} bekliyor"
+zh-Hans = "{n} 个等待中"
 
 [widgets.skins_run.runs]
 en = "runs"
 tr = "çalışıyor"
+zh-Hans = "正在运行"
 
 [widgets.skins_run.command_fallback]
 en = "command"
 tr = "komut"
+zh-Hans = "命令"

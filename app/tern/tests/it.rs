@@ -36,6 +36,7 @@ mod quick_chat;
 mod read_dwell;
 mod remote;
 mod retro;
+mod stale_notifications;
 mod structures;
 mod surface_wait;
 mod tab_faces;

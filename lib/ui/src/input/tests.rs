@@ -1061,6 +1061,52 @@ fn a_drop_reaches_only_an_accepting_target() {
 }
 
 #[test]
+fn a_drop_whose_target_was_redrawn_goes_to_what_is_there_now() {
+	let mut app = app();
+	let body = app.ui.body();
+	let zone = el(&mut app, body, Tag::Div);
+	let plain = el(&mut app, body, Tag::Div);
+	app.ui
+		.on(zone, EventKind::DragOver, |_: &mut Document, event: &mut Event| {
+			event.set_drop_operation(Some(DropOp::Copy));
+		});
+	let drop = || InputEvent::Drop {
+		x:    1.0,
+		y:    1.0,
+		data: DragData { files: vec!["/tmp/a.png".into()], ..DragData::default() },
+		op:   DropOp::Copy,
+	};
+	let old = el(&mut app, zone, Tag::Span);
+	let new = el(&mut app, zone, Tag::Span);
+	log_drags(&mut app, body, &[(zone, "zone"), (plain, "plain"), (old, "old"), (new, "new")]);
+
+	send(&mut app, drag_enter(DragOps::ALL), Some(old));
+	app.ui.remove(old);
+	send(&mut app, drop(), Some(new));
+	assert_eq!(app.log, ["enter old", "enter new", "drop new", "leave new"]);
+	assert_eq!(app.ui.input.drop_operation(), None, "the drag is over");
+
+	app.log.clear();
+	send(&mut app, drag_enter(DragOps::ALL), Some(new));
+	app.ui.remove(new);
+	send(&mut app, drop(), Some(plain));
+	assert_eq!(
+		app.log,
+		["enter new", "enter plain", "leave plain"],
+		"what is there now never accepted the drag"
+	);
+
+	app.log.clear();
+	let last = el(&mut app, zone, Tag::Span);
+	send(&mut app, drag_enter(DragOps::ALL), Some(last));
+	app.ui.remove(last);
+	app.log.clear();
+	send(&mut app, drop(), None);
+	assert!(app.log.is_empty(), "nothing is there now");
+	assert_eq!(app.ui.input.drop_operation(), None, "the drag is over");
+}
+
+#[test]
 fn the_deepest_answering_handler_chooses_the_operation() {
 	let mut app = app();
 	let body = app.ui.body();

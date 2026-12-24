@@ -68,11 +68,13 @@ pub(super) struct Server {
 }
 
 impl Server {
-	/// A command running `exe` against this server: its socket in front,
-	/// `TMUX` removed (not a tmux started inside another) and
-	/// `TMUX_TMPDIR` as the client had it; stdio left to the caller.
+	/// A command running `exe` against this server: answering in UTF-8
+	/// whatever the daemon's locale (`-u`), its socket in front, `TMUX`
+	/// removed (not a tmux started inside another) and `TMUX_TMPDIR` as the
+	/// client had it; stdio left to the caller.
 	pub(super) fn command(&self) -> Command {
 		let mut command = Command::new(&self.exe);
+		command.arg("-u");
 		if let Some(socket) = &self.socket {
 			command.args(socket);
 		}
@@ -176,7 +178,7 @@ pub(super) fn ask(client: &Client) -> Option<Answer> {
 	let _span = tracing::debug_span!("tmux_dir", pid = client.pid).entered();
 	let mut command = client.server().command();
 	command
-		.args(["list-clients", "-F", "#{client_pid}\t#{session_id}\t#{pane_current_path}"])
+		.args(["list-clients", "-F", view::CLIENT_DIRS])
 		.stdin(Stdio::null())
 		.stdout(Stdio::piped())
 		.stderr(Stdio::null());
@@ -207,11 +209,11 @@ pub(super) fn ask(client: &Client) -> Option<Answer> {
 	answer_of(&out, client.pid)
 }
 
-/// What `list-clients` output (`pid<TAB>$session<TAB>path` lines) says of
+/// What `list-clients` output (`pid,$session,path` lines) says of
 /// client `pid`.
 fn answer_of(listing: &str, pid: u32) -> Option<Answer> {
 	listing.lines().find_map(|line| {
-		let mut fields = line.splitn(3, '\t');
+		let mut fields = line.splitn(3, view::SEP);
 		if fields.next()?.parse() != Ok(pid) {
 			return None;
 		}
@@ -227,6 +229,14 @@ mod tests {
 
 	fn argv(args: &[&str]) -> Vec<String> {
 		args.iter().map(|&a| a.to_owned()).collect()
+	}
+
+	#[test]
+	fn a_server_is_asked_in_utf8_whatever_the_locale() {
+		let socket = Some([String::from("-L"), String::from("work")]);
+		let server = Server { exe: PathBuf::from("tmux"), socket, tmp_dir: None };
+		let command = server.command();
+		assert_eq!(command.get_args().collect::<Vec<_>>(), ["-u", "-L", "work"]);
 	}
 
 	#[test]
@@ -265,13 +275,13 @@ mod tests {
 
 	#[test]
 	fn the_listing_gives_the_clients_pane_directory_and_session() {
-		let listing = "17\t$0\t/home/me\n42\t$3\t/home/me/src/repo\twith tab\n";
+		let listing = "17,$0,/home/me\n42,$3,/home/me/src/repo,with comma\n";
 		assert_eq!(
 			answer_of(listing, 42),
-			Some(Answer { dir: Some(String::from("/home/me/src/repo\twith tab")), session: 3 })
+			Some(Answer { dir: Some(String::from("/home/me/src/repo,with comma")), session: 3 })
 		);
 		assert_eq!(answer_of(listing, 7), None);
-		assert_eq!(answer_of("42\t$1\t\n", 42), Some(Answer { dir: None, session: 1 }), "no dir");
-		assert_eq!(answer_of("42\t\t/x\n", 42), None, "no session");
+		assert_eq!(answer_of("42,$1,\n", 42), Some(Answer { dir: None, session: 1 }), "no dir");
+		assert_eq!(answer_of("42,,/x\n", 42), None, "no session");
 	}
 }

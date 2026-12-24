@@ -322,6 +322,52 @@ fn multi_format_audio_end_to_end() {
 }
 
 #[test]
+fn m4a_replays_after_natural_end() {
+	if !ffmpeg_available() {
+		return;
+	}
+	let tmp = TempDir::new("replay");
+	let path = tmp.file("tone.m4a");
+	run_ffmpeg(
+		&["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.5", "-c:a", "aac"],
+		&path,
+	)
+	.expect("generate M4A (AAC)");
+
+	let player = AudioPlayer::open(MediaSource::path(path), true, None).expect("open M4A");
+	player.play();
+	assert!(wait_until(Duration::from_secs(2), || player.state().ended));
+	player.toggle();
+	assert!(
+		wait_until(Duration::from_secs(2), || {
+			let s = player.state();
+			s.playing && !s.ended && (0.05..0.4).contains(&s.position_secs)
+		}),
+		"replay did not advance from the beginning: {:?}",
+		player.state()
+	);
+	assert!(wait_until(Duration::from_secs(2), || player.state().ended));
+
+	// Seeking after EOF must resume at the requested position. The loop
+	// then has to produce audio from the beginning without another click.
+	player.seek(0.25);
+	assert!(wait_until(Duration::from_secs(2), || {
+		let s = player.state();
+		!s.playing && !s.ended && (s.position_secs - 0.25).abs() < 0.01
+	}));
+	player.set_looping(true);
+	player.play();
+	assert!(wait_until(Duration::from_secs(2), || {
+		let s = player.state();
+		s.playing && s.position_secs > 0.3
+	}));
+	assert!(wait_until(Duration::from_secs(2), || {
+		let s = player.state();
+		s.playing && (0.05..0.25).contains(&s.position_secs)
+	}));
+}
+
+#[test]
 fn multi_format_video_end_to_end() {
 	if !ffmpeg_available() {
 		return;

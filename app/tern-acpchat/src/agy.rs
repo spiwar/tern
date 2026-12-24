@@ -4,7 +4,7 @@
 use std::{
 	fs::File,
 	io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
-	path::{Path, PathBuf},
+	path::{Component, Path, PathBuf},
 	time::Duration,
 };
 
@@ -180,8 +180,14 @@ impl Store {
 				&& let Ok(more) = tail(root, &watch.session, &mut watch.offset, &mut steps)
 			{
 				watch.misses = 0;
-				for step in &steps {
+				for step in &mut steps {
 					watch.progress.see(step);
+					if let Step::Generic { pictures, .. } = step {
+						*pictures = std::mem::take(pictures)
+							.iter()
+							.filter_map(|logged| picture(root, &watch.session, logged))
+							.collect();
+					}
 				}
 				// Idle or killed only says that the child stopped; its log, once
 				// read to the end, says whether it finished first. Settling on a
@@ -221,6 +227,14 @@ impl Store {
 	}
 }
 
+/// The conversation of the subagent that made call `call`: agy sends a
+/// subagent's calls that need approval on its parent's session, as
+/// `<conversation id>:<call id>`.
+pub fn caller(call: &str) -> Option<&str> {
+	let (child, _) = call.split_once(':')?;
+	uuid(child).then_some(child)
+}
+
 fn uuid(id: &str) -> bool {
 	id.len() == 36
 		&& id.bytes().enumerate().all(|(i, b)| match i {
@@ -238,6 +252,24 @@ fn directory(mut path: PathBuf, parts: &[&str]) -> io::Result<PathBuf> {
 		}
 	}
 	Ok(path)
+}
+
+/// agy's copy of a picture `session` looked at, `logged` in the child's own
+/// folder (agy has moved them within it before). A log can't name any other
+/// file, not even the one the child read, by now often changed or gone.
+fn picture(root: &Path, session: &str, logged: &Path) -> Option<PathBuf> {
+	let mut parts = logged.components();
+	parts.find(|part| part.as_os_str() == session)?;
+	let parts = parts
+		.map(|part| match part {
+			Component::Normal(part) => part.to_str(),
+			_ => None,
+		})
+		.collect::<Option<Vec<_>>>()?;
+	let (name, dirs) = parts.split_last()?;
+	let own = directory(root.to_owned(), &["brain", session]).ok()?;
+	let path = directory(own, dirs).ok()?.join(name);
+	path.symlink_metadata().ok()?.is_file().then_some(path)
 }
 
 fn children(root: &Path, parent: &str) -> Option<HashMap<String, ToolStatus>> {
@@ -330,12 +362,13 @@ fn launch(root: &Path, parent: &str, session: &str) -> Option<String> {
 	None
 }
 
-/// One bounded batch. Keep the cursor before a partial final line until agy
-/// appends its newline, including when a UTF-8 character is split across
-/// writes.
+/// One bounded batch of the full log (`transcript.jsonl` beside it cuts long
+/// arguments and results short). Keep the cursor before a partial final line
+/// until agy appends its newline, including when a UTF-8 character is split
+/// across writes.
 fn tail(root: &Path, session: &str, offset: &mut u64, steps: &mut Vec<Step>) -> io::Result<bool> {
 	let path = directory(root.to_owned(), &["brain", session, ".system_generated", "logs"])?
-		.join("transcript.jsonl");
+		.join("transcript_full.jsonl");
 	let meta = path.symlink_metadata()?;
 	if !meta.is_file() || meta.len() < *offset || meta.len() == 0 {
 		return Err(io::ErrorKind::InvalidData.into());
@@ -393,7 +426,7 @@ mod tests {
 		let dir = root.join("brain").join(CHILD).join(".system_generated");
 		fs::create_dir_all(dir.join("messages")).unwrap();
 		fs::create_dir_all(dir.join("logs")).unwrap();
-		let log = dir.join("logs/transcript.jsonl");
+		let log = dir.join("logs/transcript_full.jsonl");
 		fs::write(&log, LINE).unwrap();
 		let msg = dir.join("messages/launch.json");
 		fs::write(
@@ -449,6 +482,74 @@ mod tests {
 		assert_eq!(updates[0].call, "different");
 	}
 
+	#[test]
+	fn a_picture_comes_only_from_the_childs_own_folder() {
+		use serde_json::{Value, json};
+
+		let tmp = tempfile::tempdir().unwrap();
+		let root = tmp.path();
+		let (_db, _, log) = fixture(root);
+		let brain = root.join("brain");
+		// Where agy keeps them, and where it did before 2026-12-19.
+		let new = format!("{CHILD}/.tempmediaStorage/media_b3ce2c17.png");
+		let old = format!("{CHILD}/.system_generated/logs/media/step_2_media_0.jpg");
+		let other = old.replace(CHILD, OTHER);
+		let video = new.replace("png", "mp4");
+		let secret = "secret.png";
+		for file in [new.as_str(), &old, &other, &video, secret] {
+			let file = brain.join(file);
+			fs::create_dir_all(file.parent().unwrap()).unwrap();
+			fs::write(file, "x").unwrap();
+		}
+		let link = format!("{CHILD}/link");
+		let out = format!("{CHILD}/out");
+		#[cfg(unix)]
+		for (target, link) in [(secret, link.as_str()), (OTHER, &out)] {
+			std::os::unix::fs::symlink(brain.join(target), brain.join(link)).unwrap();
+		}
+		let media = |mime: &str, file: &str| json!([{"mime_type": mime, "uri": brain.join(file).display().to_string()}]);
+		let cases = [
+			(media("image/png", &new), Some(&new)),
+			(
+				json!([{"mime_type": "image/jpeg", "uri": format!("file://{}", brain.join(&old).display())}]),
+				Some(&old),
+			),
+			(media("video/mp4", &video), None),
+			// Another conversation's, though the child has one of that name.
+			(media("image/jpeg", &other), None),
+			(media("image/png", &link), None),
+			(media("image/jpeg", &old.replace(CHILD, &out)), None),
+			(media("image/png", &format!("{CHILD}/../{secret}")), None),
+			(media("image/png", &format!("{CHILD}/gone.png")), None),
+			// Whatever else is there doesn't cost the rest of the log.
+			(Value::Null, None),
+			(json!({"uri": 1}), None),
+			(json!([{"mime_type": "image/png"}, new]), None),
+		];
+		let lines: Vec<_> = cases
+			.iter()
+			.enumerate()
+			.map(|(step, (media, _))| {
+				json!({"step_index": step, "type": "GENERIC", "status": "DONE",
+					"content": "Showing binary file of type image/png (MediaResolution=high)",
+					"media": media})
+				.to_string()
+			})
+			.collect();
+		fs::write(log, lines.join("\n") + "\n").unwrap();
+		let mut store = Store::default();
+		store.track("call".into());
+		let steps = poll(&mut store, root).remove(0).steps;
+		assert_eq!(steps.len(), cases.len());
+		for (step, (media, file)) in steps.iter().zip(&cases) {
+			let Step::Generic { pictures, .. } = step else {
+				panic!("{step:?}")
+			};
+			let want: Vec<PathBuf> = file.iter().map(|file| brain.join(file)).collect();
+			assert_eq!(pictures, &want, "{media}");
+		}
+	}
+
 	#[cfg(unix)]
 	#[test]
 	fn never_reads_a_redirected_child_log() {
@@ -456,7 +557,7 @@ mod tests {
 		let root = tmp.path();
 		let (_db, _, log) = fixture(root);
 		let outside = tempfile::tempdir().unwrap();
-		fs::rename(&log, outside.path().join("transcript.jsonl")).unwrap();
+		fs::rename(&log, outside.path().join("transcript_full.jsonl")).unwrap();
 		let logs = log.parent().unwrap();
 		fs::remove_dir(logs).unwrap();
 		std::os::unix::fs::symlink(outside.path(), logs).unwrap();
@@ -468,6 +569,32 @@ mod tests {
 		assert_eq!(updates.len(), 1);
 		assert_eq!(updates[0].status, ToolStatus::Pending);
 		assert!(updates[0].steps.is_empty());
+	}
+
+	#[test]
+	fn long_arguments_arrive_whole() {
+		let tmp = tempfile::tempdir().unwrap();
+		let root = tmp.path();
+		let (_db, _, log) = fixture(root);
+		let command = format!("python3 - <<'PY'\n{}PY", "print('checking')\n".repeat(200));
+		// The full log, and the short one agy writes beside it.
+		let encoded = serde_json::to_string(&command).unwrap();
+		let cut = format!("{}\n<truncated 1580 bytes>", &encoded[..2048]);
+		for (path, command) in [(&log, encoded), (&log.with_file_name("transcript.jsonl"), cut)] {
+			let record = serde_json::json!({"step_index": 1, "type": "PLANNER_RESPONSE",
+				"status": "DONE", "created_at": "2026-12-23T22:23:08Z",
+				"tool_calls": [{"name": "run_command", "args": {"CommandLine": command}}]});
+			fs::write(path, format!("{record}\n")).unwrap();
+		}
+		let mut store = Store::default();
+		store.track("call".into());
+		let update = poll(&mut store, root).remove(0);
+		let mut transcript = crate::transcript::Transcript::new();
+		for step in update.steps {
+			transcript.apply_step(step, PARENT, CHILD);
+		}
+		let input = transcript.tool("agy:2").unwrap().raw_input.clone();
+		assert_eq!(input, Some(serde_json::json!({"CommandLine": command})));
 	}
 
 	#[test]

@@ -1215,6 +1215,13 @@ fn render_tabs(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	if !m.state::<TabsState>().mounted {
 		let id = node.id().to_owned();
 		Tabs::<()>::attach(cx.ui, root, p.str("aria").unwrap_or_default());
+		// The role may change while the strip stays.
+		stencil_kit::scroll::wheel_sideways(cx.ui, root, |ui, strip| {
+			ui.attr(strip, "data-role")
+				.and_then(|role| role.text())
+				.as_deref()
+				== Some("omp.jobs.tabs")
+		});
 		cx.ui
 			.attach_component::<Tabs<()>>(root, stencil_kit::TabsState::default());
 		cx.on_action::<TabsAction>(root, move |st, _ui, action| {
@@ -1257,6 +1264,17 @@ fn render_tabs(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		} else {
 			(top, None)
 		};
+		// The kit mounts a tab's icon itself: a logo keeps the viewBox size it
+		// mounted with until the strip's icon slot fits it.
+		let icons: Vec<NodeId> = ui
+			.children(button)
+			.iter()
+			.copied()
+			.filter(|&c| ui.attr(c, "part").and_then(|v| v.text()).as_deref() == Some("icon"))
+			.collect();
+		for icon in icons {
+			chips::fit_icon(ui, icon);
+		}
 		let Some(slot) = ui
 			.children(button)
 			.iter()

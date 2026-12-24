@@ -25,6 +25,7 @@ use tern_icons::Icon;
 
 use crate::{
 	icons,
+	kinds::chips,
 	props::Props,
 	view::{Cx, Mounted, Pass, State},
 };
@@ -233,7 +234,7 @@ pub(super) fn sync(
 	let named = |name: &str| parts.iter().position(|p| p.as_deref() == Some(name));
 	for (i, &child) in children.iter().enumerate() {
 		if parts[i].as_deref() == Some("icon") {
-			ui.add_class(child, "ico");
+			chips::fit_icon(ui, child);
 		}
 	}
 	let label = named("label").map(|i| children[i]);

@@ -149,14 +149,9 @@ fn provider(snapshot: Snapshot, host: Option<&str>, read: Timestamp) -> Option<P
 		});
 		cells.push(Some(Cell { used, resets, exhausted: m.exhausted, amount: None, pace }));
 	}
-	let mut name = snapshot.name;
-	if let Some(host) = host {
-		name.push_str(" · ");
-		name.push_str(host);
-	}
-	Some(Provider {
+	let mut provider = Provider {
 		id: snapshot.provider,
-		name,
+		name: snapshot.name,
 		windows,
 		accounts: vec![Account {
 			who: snapshot.account,
@@ -166,7 +161,11 @@ fn provider(snapshot: Snapshot, host: Option<&str>, read: Timestamp) -> Option<P
 		}],
 		quiet: Vec::new(),
 		held: None,
-	})
+	};
+	if let Some(host) = host {
+		provider.at_host(host);
+	}
+	Some(provider)
 }
 
 #[cfg(test)]
@@ -174,7 +173,7 @@ mod tests {
 	use serde_json::json;
 
 	use super::*;
-	use crate::{usage::Report, view::widgets::feeds::Source};
+	use crate::{daemon::omp::OmpFailure, usage::Report, view::widgets::feeds::Source};
 
 	fn snapshot(provider: &str, at: i64, account: Option<&str>, used: f64) -> Value {
 		json!({"provider":provider,"name":"Agent","at":at,"account":account,"meters":[
@@ -233,8 +232,11 @@ mod tests {
 			let p = provider(Snapshot::deserialize(&omp).unwrap(), None, minutes(30)).unwrap();
 			let report =
 				Report { providers: vec![p], generated: Some(minutes(30)), ..Report::default() };
-			let mut f =
-				Feeds { usage: Some(report), failed: Some("timed out".into()), ..Feeds::default() };
+			let mut f = Feeds {
+				usage: Some(report),
+				failed: Some(OmpFailure::Timeout { ms: 60_000 }),
+				..Feeds::default()
+			};
 			f.observe_chats([(1, None, Some(&chat))].into_iter(), minutes(45));
 			f.observe_chats(std::iter::empty(), minutes(50));
 			assert_eq!(f.provider("anthropic").unwrap().0.peak(), 0.41);

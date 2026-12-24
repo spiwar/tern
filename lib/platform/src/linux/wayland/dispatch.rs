@@ -709,7 +709,7 @@ impl Dispatch<WlPointer, ()> for State {
 				win.pointer_enter(pos, strip.is_some());
 			},
 			wl_pointer::Event::Leave { .. } => {
-				wl_seat.axes.set(Axes::default());
+				wl_seat.take_axes();
 				seat.buttons.set(0);
 				if let Some(win) = state.pointer_window() {
 					seat.pointer_focus.set(None);
@@ -767,16 +767,13 @@ impl Dispatch<WlPointer, ()> for State {
 					.set(stepped(wl_seat.axes.get(), axis, value120));
 			},
 			wl_pointer::Event::AxisDiscrete { axis: WEnum::Value(axis), discrete } => {
+				wl_seat.axis_discrete.set(true);
 				wl_seat
 					.axes
 					.set(stepped(wl_seat.axes.get(), axis, discrete.saturating_mul(120)));
 			},
 			wl_pointer::Event::AxisSource { axis_source: WEnum::Value(source) } => {
-				let mut axes = wl_seat.axes.get();
-				axes.wheel =
-					matches!(source, wl_pointer::AxisSource::Wheel | wl_pointer::AxisSource::WheelTilt);
-				axes.finger = source == wl_pointer::AxisSource::Finger;
-				wl_seat.axes.set(axes);
+				wl_seat.axis_source.set(Some(source));
 			},
 			wl_pointer::Event::AxisStop { time, .. } => {
 				let mut axes = wl_seat.axes.get();
@@ -787,7 +784,7 @@ impl Dispatch<WlPointer, ()> for State {
 				wl_seat.axes.set(axes);
 			},
 			wl_pointer::Event::Frame => {
-				let axes = wl_seat.axes.take();
+				let axes = wl_seat.take_axes();
 				if axes.any
 					&& let Some(win) = state.pointer_window()
 				{
@@ -810,6 +807,9 @@ const fn stepped(mut axes: Axes, axis: wl_pointer::Axis, steps: i32) -> Axes {
 		wl_pointer::Axis::VerticalScroll => axes.steps.1 += steps,
 		_ => {},
 	}
+	// WSLg sends axis_discrete without axis_source, even for a fraction
+	// of a notch (zero steps, travel in the accompanying axis value).
+	axes.wheel = true;
 	axes.any = true;
 	axes
 }
@@ -1189,6 +1189,71 @@ impl Dispatch<ZwpPointerGestureSwipeV1, ()> for State {
 				win.swipe(phase, 0.0, 0.0);
 			},
 			_ => {},
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use wl_pointer::{Axis, AxisSource};
+
+	use super::{super::Seat, *};
+
+	#[test]
+	fn wheel_steps_without_a_source_still_scroll_as_a_wheel() {
+		let seat = Seat::default();
+		for (steps, value) in [(120, 10.0), (0, 1.0), (-30, -2.5)] {
+			let axes = Axes { dy: value, ..Axes::default() };
+			seat.axes.set(stepped(axes, Axis::VerticalScroll, steps));
+			let frame = seat.take_axes();
+			assert!(frame.any && frame.wheel && !frame.finger);
+			assert_eq!((frame.steps.1, frame.dy), (steps, value));
+		}
+		// No step metadata on the next frame: keep precise pixel travel.
+		seat
+			.axes
+			.set(Axes { dy: 1.0, any: true, ..Axes::default() });
+		assert!(!seat.take_axes().wheel);
+	}
+
+	/// WSLg counts a notch in the frame that completes it: two halves of a
+	/// notch are one notch of travel, not one and a half.
+	#[test]
+	fn whole_notches_without_a_source_do_not_count_their_travel_twice() {
+		let seat = Seat::default();
+		let travel: f64 = [0, 120]
+			.into_iter()
+			.map(|steps| {
+				let axes = Axes { dy: 5.0, ..Axes::default() };
+				seat.axis_discrete.set(true);
+				seat.axes.set(stepped(axes, Axis::VerticalScroll, steps));
+				let frame = seat.take_axes();
+				assert!(frame.wheel);
+				assert_eq!(frame.steps, (0, 0));
+				frame.dy
+			})
+			.sum();
+		assert!((travel - 10.0).abs() < 1e-9);
+	}
+
+	#[test]
+	fn explicit_axis_source_wins_in_either_order() {
+		let seat = Seat::default();
+		for source in [AxisSource::Finger, AxisSource::Continuous] {
+			for source_first in [true, false] {
+				if source_first {
+					seat.axis_source.set(Some(source));
+				}
+				seat
+					.axes
+					.set(stepped(Axes::default(), Axis::HorizontalScroll, 120));
+				if !source_first {
+					seat.axis_source.set(Some(source));
+				}
+				let frame = seat.take_axes();
+				assert!(!frame.wheel);
+				assert_eq!(frame.finger, source == AxisSource::Finger);
+			}
 		}
 	}
 }

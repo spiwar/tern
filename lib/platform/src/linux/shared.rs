@@ -424,10 +424,11 @@ pub struct Shared {
 	pub desktop:          Option<super::desktop::Desktop>,
 	/// The desktop's settings.
 	pub settings:         Cell<DesktopSettings>,
-	/// The activation token of the user's last action on a notification,
-	/// until a window activates with it: a compositor moves focus only for
-	/// a token of a recent input event, and the window's own last one went
-	/// with the focus.
+	/// The activation token another program handed over (the user's last
+	/// action on a notification, or the launcher of a `tern open`), until a
+	/// window activates with it: a compositor moves focus only for a token
+	/// of a recent input event, and the window's own last one went with the
+	/// focus.
 	pub activation_token: RefCell<Option<String>>,
 	/// The app's answer to the drag event being handled.
 	pub drop:             DropAnswer,

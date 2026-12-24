@@ -237,6 +237,7 @@ impl Params {
 	/// Finishes a whole CSI list after a scalar prefix has already been
 	/// decoded into `values[..n]`; `sep` follows its last value. For purely
 	/// semicolon lists the values are the groups, including for RGB SGR.
+	#[inline]
 	fn collect_groups(
 		&mut self,
 		bytes: &[u8],
@@ -244,9 +245,48 @@ impl Params {
 		mut sep: u8,
 		mut n: usize,
 	) -> Option<u8> {
+		let len = bytes.len();
+		let mut pos = *at;
 		while sep == b';' {
-			sep = self.collect_field(bytes, at, &mut n)?;
+			pos += 1;
+			if pos >= len {
+				return None;
+			}
+			let mut byte = bytes[pos];
+			if byte.is_ascii_digit() {
+				let start = pos;
+				let mut value = u32::from(byte - b'0');
+				loop {
+					pos += 1;
+					if pos >= len {
+						return None;
+					}
+					byte = bytes[pos];
+					if !byte.is_ascii_digit() {
+						break;
+					}
+					if pos - start < usize::from(MAX_CSI_DIGITS) {
+						value = value.wrapping_mul(10).wrapping_add(u32::from(byte - b'0'));
+					}
+				}
+				if n >= MAX_CSI_PARAMS {
+					return None;
+				}
+				self.values[n] = value;
+				n += 1;
+				sep = byte;
+			} else {
+				sep = byte;
+				if matches!(sep, b';' | b':') {
+					if n >= MAX_CSI_PARAMS {
+						return None;
+					}
+					self.values[n] = 0;
+					n += 1;
+				}
+			}
 		}
+		*at = pos;
 		let mut groups = n;
 		if sep == b':' {
 			// The last scalar opens a group. Only now do we need offsets.
@@ -276,6 +316,7 @@ impl Params {
 
 	/// Collects the field after a separator. An empty field ended by
 	/// another separator is zero; an empty field at the trailer is absent.
+	#[inline]
 	fn collect_field(&mut self, bytes: &[u8], at: &mut usize, n: &mut usize) -> Option<u8> {
 		*at += 1;
 		let first = *bytes.get(*at)?;
@@ -334,6 +375,7 @@ impl Eq for Params {}
 
 /// Reads a decimal field of a complete CSI, leaving `at` on its terminator.
 /// Only the low 32 bits of the first 16 digits are delivered.
+#[inline(always)]
 fn whole_csi_value(bytes: &[u8], at: &mut usize, mut byte: u8) -> Option<(Option<u32>, u8)> {
 	if !byte.is_ascii_digit() {
 		return Some((None, byte));

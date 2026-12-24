@@ -1,11 +1,15 @@
 //! Bind readings to their source before publishing the dock.
 
+use serde_json::json;
 use stencil_acp::{
 	catalog::Source,
-	ext::{LimitStatus, QuotaStatus},
+	ext::{self, LimitStatus, QuotaStatus},
 };
 
-use super::{App, requests::Pending};
+use super::{
+	App,
+	requests::{Pending, Request},
+};
 use crate::{
 	agy,
 	quota::{Meter, Snapshot},
@@ -21,6 +25,20 @@ impl App {
 		self.agent.quota.limits = None;
 		self.agent.quota.snapshot = None;
 		self.agent.quota.agy.discard();
+	}
+
+	/// Asks for the account's limits. The agent reads them through a live
+	/// session, so it has a full snapshot only once one exists.
+	pub(super) fn ask_quota(&mut self) {
+		if self.agent.quota.supported {
+			self.send(Request {
+				what:   Pending::QuotaStatus,
+				method: ext::QUOTA_STATUS,
+				params: json!({}),
+			});
+		} else {
+			self.refresh_agy(true);
+		}
 	}
 
 	pub(super) fn read_quota(&mut self, status: &QuotaStatus) {

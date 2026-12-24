@@ -1,4 +1,4 @@
-/* Images, SVG and 3D models on the phone's file page (html.tn-phone,
+/* Videos, images, SVG and 3D models on the phone's file page (html.tn-phone,
    decisions files-open-11/12). In the pill (file-phone.css) the desktop's
    icon strips give way to the views' phone parts: an image shows ⓘ, the
    zoom chip `⛶ Fit` ⇄ `100%` and Share; a model shows ⌂, the mode switch,
@@ -12,6 +12,50 @@
 @scope (html.tn-phone) {
 	:scope {
 		.ed.touch {
+			&[data-mode='video'] {
+				.ed-facts-info {
+					color-scheme: dark;
+					--t1: var(--glass-t1);
+					--t2: var(--glass-t2);
+					--t3: var(--glass-t3);
+				}
+				> .ed-bar {
+					inset: 12px 12px auto auto;
+					width: auto;
+					height: auto;
+					padding: 0;
+					border-radius: 50%;
+					background: rgb(0 0 0 / 35%);
+					backdrop-filter: glass(clear);
+					box-shadow: var(--pop-shadow);
+					transition: opacity 0.18s var(--ease);
+
+					> :not(.kit-toolbar-actions),
+					.kit-toolbar-actions > :not(.ed-tools),
+					.ed-tools > :not(.ed-info-btn) {
+						display: none;
+					}
+					.ed-tools > .ed-info-btn {
+						width: 44px;
+						height: 44px;
+						color: #fff;
+						&:active,
+						&.on {
+							background-color: var(--fill-2);
+						}
+						.ico {
+							width: 22px;
+							height: 22px;
+						}
+					}
+				}
+				&:has(> .ed-body > .ed-video.playing:not(.hud))
+					> .ed-bar:not(:hover, :has(:focus-visible, :active, .ed-info-btn.on)) {
+					opacity: 0;
+					pointer-events: none;
+					transition-duration: 0.11s;
+				}
+			}
 			/* the desktop's zoom menu, ⓘ, reset and navigation icons */
 			.ed-img-tools > :not(.ed-ph),
 			.ed-mdl-tools > :not(.ed-ph) {

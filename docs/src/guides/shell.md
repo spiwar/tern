@@ -41,7 +41,8 @@ Every integrated shell reports, besides the marks:
   state (exit status, duration, jobs, the variables the prompt's parts
   read) at every prompt, and blank columns where Tern draws the prompt.
 
-It also wraps `ssh` to carry Tern's terminfo entry to the host, and, while
+It also wraps `ssh` to carry Tern's terminfo entry to the host (PowerShell
+and nushell on Windows say `TERM=xterm-256color` there instead), and, while
 agent CLIs open as ACP chats, `claude`, `codex`, `copilot`, `agy` and `vibe`.
 `tern`'s own command line completes through the Tern that started the
 shell. A line that starts with `?` asks omp ([below](#asking-omp-with-)).
@@ -94,7 +95,7 @@ nushell needs nothing in its configuration. The integration:
 - wraps your external completer
   (`$env.config.completions.external.completer`) to complete `tern`'s
   command line, and hands every other command line to yours.
-- defines `ssh` (on macOS and Linux) and, while agent CLIs open as ACP
+- defines `ssh` and, while agent CLIs open as ACP
   chats, `claude`, `codex`, `copilot`, `agy` and `vibe`. They take the place of
   commands of those names that your configuration defines.
 

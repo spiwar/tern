@@ -275,10 +275,8 @@ pub fn sync(app: &mut Tern, id: u64) {
 						<span class="kd-kind">{kind}</span>
 					} else if let Some((plus, minus)) = stat_parts {
 						<span class="kd-w">
-							<span class="ki-lines">
-								if let Some(a) = plus { <span class="a">{a}</span> }
-								if let Some(d) = minus { <span class="d">{d}</span> }
-							</span>
+							if let Some(a) = plus { <span class="a">{a}</span> }
+							if let Some(d) = minus { <span class="d">{d}</span> }
 						</span>
 					}
 				</span>

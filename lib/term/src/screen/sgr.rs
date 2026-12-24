@@ -47,17 +47,86 @@ fn extended_color<'a>(first: &[u32], rest: &mut impl Iterator<Item = &'a [u32]>)
 	}
 }
 
+/// Applies a single scalar SGR code directly to `style`.
+#[inline(always)]
+pub(super) const fn apply_sgr_scalar(style: &mut Style, n: u32) {
+	match n {
+		0 => *style = Style::DEFAULT,
+		1 => style.set_attrs(Attrs::BOLD, true),
+		2 => style.set_attrs(Attrs::DIM, true),
+		3 => style.set_attrs(Attrs::ITALIC, true),
+		4 => style.set_underline(Underline::Straight),
+		5 => style.set_attrs(Attrs::BLINK, true),
+		7 => style.set_attrs(Attrs::INVERSE, true),
+		8 => style.set_attrs(Attrs::HIDDEN, true),
+		9 => style.set_attrs(Attrs::STRIKE, true),
+		21 => style.set_underline(Underline::Double),
+		22 => {
+			style.set_attrs(Attrs::BOLD, false);
+			style.set_attrs(Attrs::DIM, false);
+		},
+		23 => style.set_attrs(Attrs::ITALIC, false),
+		24 => style.set_underline(Underline::None),
+		25 => style.set_attrs(Attrs::BLINK, false),
+		27 => style.set_attrs(Attrs::INVERSE, false),
+		28 => style.set_attrs(Attrs::HIDDEN, false),
+		29 => style.set_attrs(Attrs::STRIKE, false),
+		30..=37 => style.set_fg(Color::Indexed((n - 30) as u8)),
+		39 => style.set_fg(Color::Default),
+		40..=47 => style.set_bg(Color::Indexed((n - 40) as u8)),
+		49 => style.set_bg(Color::Default),
+		59 => style.set_underline_color(Color::Default),
+		90..=97 => style.set_fg(Color::Indexed((n - 90 + 8) as u8)),
+		100..=107 => style.set_bg(Color::Indexed((n - 100 + 8) as u8)),
+		221 => style.set_attrs(Attrs::BOLD, false),
+		222 => style.set_attrs(Attrs::DIM, false),
+		_ => {},
+	}
+}
+
 /// Applies SGR to the cursor's packed style.
+#[inline]
 pub(super) fn apply_sgr(style: &mut Style, params: &Params) {
 	if let Some(values) = params.scalars() {
-		// A standalone color is a common syntax-highlighting operation.
-		// Its components already lie contiguously in the validated CSI.
-		match *values {
-			[selector @ (38 | 48 | 58), 2, r, g, b] => set_color(style, selector, rgb(r, g, b)),
-			[selector @ (38 | 48 | 58), 5, index] => {
-				set_color(style, selector, Color::Indexed(byte(index)));
-			},
-			_ => apply_sgr_groups(style, values.iter().map(std::slice::from_ref)),
+		if values.is_empty() {
+			*style = Style::DEFAULT;
+			return;
+		}
+		// Fast slice loop for purely semicolon-separated SGR lists (handles
+		// compound sequences like `1;38;2;r;g;b;48;2;r;g;b` and
+		// `22;23;24;39;49` without slice-ref iterator wrappers).
+		let mut i = 0;
+		while i < values.len() {
+			let n = values[i];
+			if matches!(n, 38 | 48 | 58) {
+				if let Some(&kind) = values.get(i + 1) {
+					match kind {
+						5 => {
+							if let Some(&idx) = values.get(i + 2) {
+								set_color(style, n, Color::Indexed(byte(idx)));
+								i += 3;
+								continue;
+							}
+							return;
+						},
+						2 => {
+							if i + 4 < values.len() {
+								set_color(style, n, rgb(values[i + 2], values[i + 3], values[i + 4]));
+								i += 5;
+								continue;
+							}
+							return;
+						},
+						_ => {
+							i += 2;
+							continue;
+						},
+					}
+				}
+				return;
+			}
+			apply_sgr_scalar(style, n);
+			i += 1;
 		}
 	} else {
 		apply_sgr_groups(style, params.iter());

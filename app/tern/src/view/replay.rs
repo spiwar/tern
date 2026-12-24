@@ -141,6 +141,7 @@ pub fn start(app: &mut Tern, dir: &Path) -> Result<(), String> {
 				top: 0,
 				more: false,
 				generation: 0,
+				request: 0,
 			});
 			let synced = Reply::Synced {
 				pane:       at,

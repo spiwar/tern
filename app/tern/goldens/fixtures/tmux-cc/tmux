@@ -15,11 +15,11 @@ printf '\033P1000p%%begin 1765800000 0 0\n%%end 1765800000 0 0\n%%session-change
 while IFS= read -r line; do
 	case $line in
 	list-windows*)
-		block '@1\t0\tapi\t1\t*\t80\t24\t0' '@2\t1\tlogs\t0\t-\t80\t24\t0'
+		block '@1,0,1,*,80,24,0,api' '@2,1,0,-,80,24,0,logs'
 		;;
 	list-panes*)
-		block '@1\t%1\t0\t0\t40\t24\t1\t0' '@1\t%2\t41\t0\t39\t24\t0\t0' \
-			'@2\t%3\t0\t0\t80\t24\t1\t0'
+		block '@1,%1,0,0,40,24,1,0' '@1,%2,41,0,39,24,0,0' \
+			'@2,%3,0,0,80,24,1,0'
 		;;
 	capture-pane*'%1 '*)
 		block '\\033[32m~/src/api\\033[0m $ git log --oneline -4' \
@@ -44,9 +44,9 @@ while IFS= read -r line; do
 			'12:04:35 \\033[33mWARN\\033[0m  webhook retry 2/5 for evt_81' \
 			'12:04:38 \\033[36mINFO\\033[0m  GET /v1/health 200 1ms'
 		;;
-	display*'%1 '*) block '12\t5' ;;
-	display*'%2 '*) block '12\t5' ;;
-	display*'%3 '*) block '0\t5' ;;
+	display*'%1 '*) block '12,5' ;;
+	display*'%2 '*) block '12,5' ;;
+	display*'%3 '*) block '0,5' ;;
 	detach-client*)
 		block
 		printf '%%exit\n\033\\'

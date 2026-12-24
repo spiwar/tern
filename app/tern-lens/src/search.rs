@@ -20,24 +20,9 @@ use crate::{
 /// `grep`.
 const GIT_VALUED: &[&str] = &["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
 
-/// Options of the search tools that take a separate value (`-e pat`, `-A 3`,
-/// `--glob '*.rs'`).
-const VALUED: &[&str] = &[
-	"-e",
-	"-f",
-	"-g",
-	"-t",
-	"-T",
-	"-A",
-	"-B",
-	"-C",
-	"-m",
-	"-M",
-	"-j",
-	"-d",
-	"-D",
-	"-E",
-	"-r",
+/// Long options of the search tools that take a value (`--regexp pat`,
+/// `--glob '*.rs'`, `--regexp=pat`).
+const LONG_VALUED: &[&str] = &[
 	"--regexp",
 	"--file",
 	"--glob",
@@ -73,6 +58,15 @@ const VALUED: &[&str] = &[
 	"--field-match-separator",
 	"--field-context-separator",
 ];
+
+/// Short options that take a value (attached or in the next argument). `-r`,
+/// `-E` and `-T` take values for `rg` only.
+const SHORT_VALUED: &[char] =
+	&['e', 'f', 'g', 't', 'T', 'A', 'B', 'C', 'm', 'M', 'j', 'd', 'D', 'E', 'r'];
+
+fn valued_short(tool: Tool, c: char) -> bool {
+	SHORT_VALUED.contains(&c) && (tool == Tool::Rg || !matches!(c, 'r' | 'E' | 'T'))
+}
 
 /// The search tool that ran; its defaults decide headings, line numbers and
 /// file prefixes.
@@ -151,14 +145,7 @@ fn tool<'a>(cmd: &'a Command<'a>) -> Option<(Tool, &'a [String])> {
 /// this lens can't read.
 fn mode(cmd: &Command<'_>) -> Option<Mode> {
 	let (tool, args) = tool(cmd)?;
-	let opts = Command {
-		program: cmd.program.clone(),
-		args:    args.to_vec(),
-		env:     Vec::new(),
-		cwd:     cmd.cwd,
-		line:    cmd.line,
-		expands: cmd.expands,
-	};
+	let parsed = parse_args(tool, args);
 	let declined: &[&str] = match tool {
 		Tool::Rg => &[
 			"--json",
@@ -231,7 +218,7 @@ fn mode(cmd: &Command<'_>) -> Option<Mode> {
 			"--show-function",
 		],
 	};
-	if opts.flag(declined) {
+	if parsed.flag(declined) {
 		return None;
 	}
 	let files = match tool {
@@ -242,31 +229,31 @@ fn mode(cmd: &Command<'_>) -> Option<Mode> {
 			&["-l", "--files-with-matches", "--name-only", "-L", "--files-without-match"][..]
 		},
 	};
-	let output = if opts.flag(files) {
+	let output = if parsed.flag(files) {
 		Output::Files
-	} else if opts.flag(&["-c", "--count", "--count-matches"]) {
+	} else if parsed.flag(&["-c", "--count", "--count-matches"]) {
 		Output::Counts
 	} else {
 		Output::Matches
 	};
-	let mut operands = operands(tool, args);
-	if !opts.flag(&["-e", "--regexp", "-f", "--file"]) && !operands.is_empty() {
+	let mut operands: Vec<&str> = parsed.operands.iter().map(String::as_str).collect();
+	if parsed.explicit.is_empty() && !parsed.pattern_file && !operands.is_empty() {
 		operands.remove(0);
 	}
-	let pattern = pattern(tool, &cmd.program, args);
-	let vimgrep = opts.flag(&["--vimgrep"]);
-	let explicit = opts.flag(&["-H", "--with-filename", "--filename"]) || vimgrep;
+	let pattern = pattern(tool, &cmd.program, &parsed);
+	let vimgrep = parsed.flag(&["--vimgrep"]);
+	let explicit = parsed.flag(&["-H", "--with-filename", "--filename"]) || vimgrep;
 	let hidden = match tool {
-		Tool::Rg => opts.flag(&["-I", "--no-filename"]),
-		Tool::Grep | Tool::Ack => opts.flag(&["-h", "--no-filename"]),
-		Tool::Ag => opts.flag(&["--nofilename", "--no-filename"]),
-		Tool::GitGrep => opts.flag(&["-h"]),
+		Tool::Rg => parsed.flag(&["-I", "--no-filename"]),
+		Tool::Grep | Tool::Ack => parsed.flag(&["-h", "--no-filename"]),
+		Tool::Ag => parsed.flag(&["--nofilename", "--no-filename"]),
+		Tool::GitGrep => parsed.flag(&["-h"]),
 	};
 	let prefixed = explicit
 		|| (!hidden
 			&& match tool {
 				Tool::Grep => {
-					opts.flag(&["-r", "-R", "--recursive", "--dereference-recursive"])
+					parsed.flag(&["-r", "-R", "--recursive", "--dereference-recursive"])
 						|| operands.len() > 1
 				},
 				Tool::GitGrep => true,
@@ -277,82 +264,137 @@ fn mode(cmd: &Command<'_>) -> Option<Mode> {
 	let heading = prefixed
 		&& !vimgrep
 		&& match tool {
-			Tool::Rg => !opts.flag(&["--no-heading"]),
-			Tool::Ag => !opts.flag(&["--nogroup", "--noheading", "--no-heading"]),
-			Tool::Ack => !opts.flag(&["--nogroup", "--noheading", "--no-heading"]),
-			Tool::GitGrep => opts.flag(&["--heading"]),
+			Tool::Rg => !parsed.flag(&["--no-heading"]),
+			Tool::Ag => !parsed.flag(&["--nogroup", "--noheading", "--no-heading"]),
+			Tool::Ack => !parsed.flag(&["--nogroup", "--noheading", "--no-heading"]),
+			Tool::GitGrep => parsed.flag(&["--heading"]),
 			Tool::Grep => false,
 		};
 	let numbers = vimgrep
 		|| match tool {
-			Tool::Rg => !opts.flag(&["-N", "--no-line-number"]),
-			Tool::Ag | Tool::Ack => !opts.flag(&["--nonumbers", "--no-numbers"]),
-			Tool::Grep | Tool::GitGrep => opts.flag(&["-n", "--line-number"]),
+			Tool::Rg => !parsed.flag(&["-N", "--no-line-number"]),
+			Tool::Ag | Tool::Ack => !parsed.flag(&["--nonumbers", "--no-numbers"]),
+			Tool::Grep | Tool::GitGrep => parsed.flag(&["-n", "--line-number"]),
 		};
 	Some(Mode {
 		output,
 		heading,
 		numbers,
-		column: vimgrep || opts.flag(&["--column"]),
+		column: vimgrep || parsed.flag(&["--column"]),
 		prefixed,
 		single: (!prefixed).then(|| operands.first().copied().unwrap_or("(stdin)").to_owned()),
 		pattern,
 	})
 }
 
-/// The pattern `args` search for, compiled with the case, word and fixed-string
-/// options given; `None` for `-f` pattern files and patterns the `regex` crate
-/// can't compile.
-fn pattern(tool: Tool, program: &str, args: &[String]) -> Option<Regex> {
-	let mut explicit = Vec::new();
-	let (mut fixed, mut icase, mut smart, mut word) = (program == "fgrep", false, false, false);
+/// Options, explicit patterns and positional arguments of one search command,
+/// read in a single walk so an option's value never reads as flags or paths.
+struct Args {
+	flags:        Vec<String>,
+	/// Patterns given with `-e`/`--regexp`.
+	explicit:     Vec<String>,
+	/// `-f`/`--file` reads patterns from a file.
+	pattern_file: bool,
+	/// Arguments that aren't options or option values (`--` ends options).
+	operands:     Vec<String>,
+}
+
+impl Args {
+	fn flag(&self, names: &[&str]) -> bool {
+		self.flags.iter().any(|f| names.contains(&f.as_str()))
+	}
+}
+
+fn parse_args(tool: Tool, args: &[String]) -> Args {
+	let mut out = Args {
+		flags:        Vec::new(),
+		explicit:     Vec::new(),
+		pattern_file: false,
+		operands:     Vec::new(),
+	};
+	let mut options = true;
 	let mut it = args.iter();
 	while let Some(arg) = it.next() {
-		match arg.as_str() {
-			"--" => break,
-			"-e" | "--regexp" => explicit.push(it.next()?.clone()),
-			"-f" | "--file" => return None,
-			"-F" | "--fixed-strings" | "-Q" | "--literal" => fixed = true,
-			"-i" | "--ignore-case" => icase = true,
-			"-S" | "--smart-case" if tool != Tool::Grep => smart = true,
-			"-w" | "--word-regexp" => word = true,
-			a if a.starts_with("--regexp=") => explicit.push(a["--regexp=".len()..].to_owned()),
-			a if a.starts_with("--file=") => return None,
-			a if a.len() > 1 && a.starts_with('-') && !a.starts_with("--") => {
-				// A cluster of short flags (`-rniw`); a valued flag ends it and
-				// takes the rest or the next word.
-				for (i, c) in a.char_indices().skip(1) {
-					match c {
-						'F' | 'Q' => fixed = true,
-						'i' => icase = true,
-						'S' if tool != Tool::Grep => smart = true,
-						'w' => word = true,
-						'e' => {
-							let rest = &a[i + 1..];
-							explicit.push(if rest.is_empty() {
-								it.next()?.clone()
-							} else {
-								rest.to_owned()
-							});
-							break;
-						},
-						'f' => return None,
-						_ if VALUED.contains(&format!("-{c}").as_str())
-							&& (tool == Tool::Rg || !matches!(c, 'r' | 'E' | 'T')) =>
-						{
-							break;
-						},
-						_ => {},
-					}
+		if options && arg == "--" {
+			options = false;
+		} else if options && arg.starts_with("--") {
+			let (name, inline) = match arg.split_once('=') {
+				Some((name, value)) => (name, Some(value)),
+				None => (arg.as_str(), None),
+			};
+			out.flags.push(name.to_owned());
+			if name == "--regexp" {
+				if let Some(value) = inline {
+					out.explicit.push(value.to_owned());
+				} else if let Some(value) = it.next() {
+					out.explicit.push(value.clone());
 				}
-			},
-			_ => {},
+			} else if name == "--file" {
+				out.pattern_file = true;
+				if inline.is_none() {
+					it.next();
+				}
+			} else if inline.is_none()
+				&& LONG_VALUED.contains(&name)
+				&& (tool == Tool::Rg || name != "--color")
+			{
+				// Only rg's `--color` takes its value from the next argument.
+				it.next();
+			}
+		} else if options && arg.len() > 1 && arg.starts_with('-') {
+			for (i, c) in arg.char_indices().skip(1) {
+				out.flags.push(format!("-{c}"));
+				// ag's are switches: follow links, search all text, debug.
+				if tool == Tool::Ag && matches!(c, 'f' | 't' | 'D') {
+					continue;
+				}
+				if c == 'e' {
+					let rest = &arg[i + 1..];
+					if rest.is_empty() {
+						if let Some(value) = it.next() {
+							out.explicit.push(value.clone());
+						}
+					} else {
+						out.explicit.push(rest.to_owned());
+					}
+					break;
+				}
+				if c == 'f' {
+					out.pattern_file = true;
+					if arg[i + 1..].is_empty() {
+						it.next();
+					}
+					break;
+				}
+				if valued_short(tool, c) {
+					if arg[i + 1..].is_empty() {
+						it.next();
+					}
+					break;
+				}
+			}
+		} else {
+			out.operands.push(arg.clone());
 		}
 	}
-	let pats = if explicit.is_empty() {
-		vec![operands(tool, args).first()?.to_string()]
+	out
+}
+
+/// The pattern `parsed` searches for, compiled with the case, word and
+/// fixed-string options given; `None` for `-f` pattern files and patterns the
+/// `regex` crate can't compile.
+fn pattern(tool: Tool, program: &str, parsed: &Args) -> Option<Regex> {
+	if parsed.pattern_file {
+		return None;
+	}
+	let fixed = parsed.flag(&["-F", "-Q", "--fixed-strings", "--literal"]) || program == "fgrep";
+	let icase = parsed.flag(&["-i", "--ignore-case"]);
+	let smart = tool != Tool::Grep && parsed.flag(&["-S", "--smart-case"]);
+	let word = parsed.flag(&["-w", "--word-regexp"]);
+	let pats = if parsed.explicit.is_empty() {
+		vec![parsed.operands.first()?.clone()]
 	} else {
-		explicit
+		parsed.explicit.clone()
 	};
 	let pats: Vec<String> = pats
 		.iter()
@@ -371,26 +413,6 @@ fn pattern(tool: Tool, program: &str, args: &[String]) -> Option<Regex> {
 		.build()
 		.map_err(|e| tracing::debug!(error = %e, "cannot compile the search pattern"))
 		.ok()
-}
-
-/// Arguments that aren't options or option values, `--` ending the options.
-fn operands(tool: Tool, args: &[String]) -> Vec<&str> {
-	let mut out = Vec::new();
-	let mut args = args.iter();
-	let mut options = true;
-	while let Some(arg) = args.next() {
-		if options && arg == "--" {
-			options = false;
-		} else if options && arg.len() > 1 && arg.starts_with('-') {
-			let rg_only = matches!(arg.as_str(), "-r" | "-E" | "-T");
-			if VALUED.contains(&arg.as_str()) && (tool == Tool::Rg || !rg_only) {
-				args.next();
-			}
-		} else {
-			out.push(arg.as_str());
-		}
-	}
-	out
 }
 
 /// Whether `path` names a file (not a directory), resolved against `cwd`;
@@ -989,7 +1011,7 @@ mod tests {
 	use serde_json::Value;
 	use stencil_term::{Invocation, Lenses};
 
-	use super::{Search, mode};
+	use super::{Search, Tool, mode, parse_args};
 	use crate::{
 		Command, Registry,
 		build::Node,
@@ -1226,6 +1248,80 @@ mod tests {
 		assert_eq!(recognize("grep -Z -r foo .").as_deref(), None);
 		assert_eq!(recognize("rg --null foo").as_deref(), None);
 		assert_eq!(recognize("grep -q foo x").as_deref(), None);
+	}
+	#[test]
+	fn switches_that_take_values_elsewhere_leave_the_next_option_alone() {
+		let tool = |line: &str| {
+			let args: Vec<String> = line.split(' ').skip(1).map(str::to_owned).collect();
+			let tool = if line.starts_with("ag ") {
+				Tool::Ag
+			} else {
+				Tool::Grep
+			};
+			parse_args(tool, &args)
+		};
+		let counted = tool("grep --color -c foo a.txt");
+		assert!(counted.flag(&["-c"]));
+		assert_eq!(counted.operands, ["foo", "a.txt"]);
+		let listed = tool("ag -fl foo src");
+		assert!(listed.flag(&["-l"]) && !listed.pattern_file);
+		assert_eq!(listed.operands, ["foo", "src"]);
+	}
+
+	#[test]
+	fn attached_short_option_values_are_not_flags_or_files() {
+		assert_eq!(recognize("rg -efoo src").as_deref(), Some("search.grep"));
+		assert_eq!(recognize("rg -thtml foo src").as_deref(), Some("search.grep"));
+		assert_eq!(recognize("grep -efoo src").as_deref(), Some("search.grep"));
+		assert_eq!(recognize("git grep -efoo").as_deref(), Some("search.grep"));
+
+		// `-e that` attached: the `h` in `that` must not read as `-h` (no
+		// prefix).
+		let input = "a.txt:2:that one\nb.txt:3:that two\n";
+		let attached = run("grep -n -ethat a.txt b.txt", input, 0);
+		let separate = run("grep -n -e that a.txt b.txt", input, 0);
+		assert_eq!(attached, separate);
+		let files = groups(&attached);
+		assert_eq!(files.len(), 2);
+		assert_eq!(head(files[0]), ("a.txt".into(), "1".into()));
+		assert_eq!(head(files[1]), ("b.txt".into(), "1".into()));
+		assert_eq!(codes(&attached)[1].0, vec![3]);
+
+		// `-g all` attached: the `l` in `all` must not select file-list output.
+		let heading = "src/a.rs\n4:foo one\n";
+		let glob = run("rg -gall foo src", heading, 0);
+		assert_eq!(glob, run("rg -g all foo src", heading, 0));
+		assert_eq!(head(groups(&glob)[0]), ("src/a.rs".into(), "1".into()));
+
+		// Long `--regexp=` keeps the pattern and leaves the path an operand.
+		let inline = run("grep -n --regexp=that a.txt b.txt", input, 0);
+		assert_eq!(inline, run("grep -n -e that a.txt b.txt", input, 0));
+	}
+
+	#[test]
+	fn bundled_short_options_skip_values_and_keep_flags() {
+		// `-ng '*.rs'`: `n` is a flag, `g` takes `*.rs` as its value, not an
+		// operand.
+		let heading = "src/a.rs\n4:foo foo\n";
+		let v = run("rg -ng '*.rs' foo src", heading, 0);
+		assert_eq!(v, run("rg -n -g '*.rs' foo src", heading, 0));
+		// Two `foo` matches on line 4 need `pattern` = `foo`, not `*.rs`.
+		assert_eq!(head(groups(&v)[0]), ("src/a.rs".into(), "2".into()));
+
+		// `-nC 2`: `n` stays a flag and `2` is `C`'s value, not the pattern.
+		let ctx = "1-alpha\n2:foo bar\n3-gamma\n";
+		let grep = run("grep -nC 2 foo a.txt", ctx, 0);
+		assert_eq!(grep, run("grep -n -C 2 foo a.txt", ctx, 0));
+		assert_eq!(head(groups(&grep)[0]), ("a.txt".into(), "1".into()));
+		assert_eq!(codes(&grep)[0], (vec![1, 2, 3], "alpha\nfoo bar\ngamma".into(), vec![2]));
+	}
+
+	#[test]
+	fn bundled_replace_values_and_operands_after_dash_dash() {
+		assert_eq!(recognize("rg -rnfoo foo src").as_deref(), Some("search.grep"));
+		assert_eq!(recognize("rg -- -o").as_deref(), Some("search.grep"));
+		assert_eq!(recognize("rg -no foo").as_deref(), None);
+		assert_eq!(recognize("grep -rZ foo .").as_deref(), None);
 	}
 	#[test]
 	fn streaming_matches_batch_and_parses_each_line_once() {

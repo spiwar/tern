@@ -2,6 +2,8 @@
 //! goes on from right before it, the prompt's text back in the composer to
 //! edit and send again.
 
+use stencil_acp::ext;
+
 use super::App;
 use crate::{model::Tone, transcript::Rewind};
 
@@ -18,7 +20,8 @@ impl App {
 				.notice(Tone::Info, stencil_i18n::tr!("app_rewind.stop_the_turn_first").into_owned());
 			return;
 		}
-		let can_cut = self.launch.agent.launch.supports_message_cut()
+		let can_cut = (self.launch.agent.launch.supports_message_cut()
+			|| self.agent.init.as_ref().is_some_and(ext::message_cut))
 			&& self.agent.can_fork()
 			&& self.agent.caps().is_some_and(|c| c.load_session);
 		match self.transcript.rewind_point(entry, can_cut) {
@@ -28,7 +31,7 @@ impl App {
 				let Some(id) = self.session.id.clone() else {
 					return;
 				};
-				self.fork_session(id, Some(&point));
+				self.fork_session(id, Some((&point, entry)));
 			},
 			None => return,
 		}

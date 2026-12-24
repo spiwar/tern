@@ -3860,11 +3860,14 @@
 			[data-role='omp.overlay.login']
 		) {
 		--aq-x: calc(2 * var(--sf-cw));
-		> .sf-text[data-role='omp.sheet.head'] {
+		> .sf-text:is([data-role='omp.sheet.head'], [data-role='omp.ask.from']) {
 			padding-top: 8px;
 		}
 		> .sf-col {
 			padding-block: 8px;
+		}
+		> .sf-text[data-role='omp.ask.from'] + .sf-col {
+			padding-top: 0;
 		}
 		> .sf-row[data-role='omp.actions']:last-child {
 			padding: 6px var(--aq-x);

@@ -80,8 +80,12 @@ fn unsupported_platform() -> String {
 /// Finding this launcher, starting `tern.exe` or waiting for it failed.
 #[cfg(windows)]
 fn run() -> std::io::Result<i32> {
-	use std::process::{Command, Stdio};
+	use std::{
+		os::windows::io::AsHandle as _,
+		process::{Command, Stdio},
+	};
 
+	use stencil_os::process::{Leaving, kill_on_close};
 	use windows_sys::Win32::System::Console::FreeConsole;
 
 	let exe = std::env::current_exe()?.with_file_name("tern.exe");
@@ -107,7 +111,10 @@ fn run() -> std::io::Result<i32> {
 		return Ok(0);
 	}
 	let mut child = command.env(LAUNCHER_ENV, WAITED).spawn().map_err(named)?;
-	let _job = kill_on_close(&child);
+	// `tern.exe` ends with this launcher, however it exits. What it starts
+	// (the session daemon, windows) leaves the job and outlives both. Without
+	// a job it merely outlives an interrupted launcher.
+	let _job = kill_on_close(child.as_handle(), Leaving::Silently);
 	// `code` is always there on Windows.
 	Ok(child.wait()?.code().unwrap_or(1))
 }
@@ -181,46 +188,6 @@ const fn should_detach(state: ConsoleState) -> bool {
 	state.console_handles_only
 		&& (state.attached_processes == 0
 			|| (state.attached_processes == 1 && !state.explicit_std_handles))
-}
-
-/// A job holding `child` that ends it when the job's last handle (the one
-/// returned) closes, which the launcher's exit does however it exits. The
-/// processes `child` starts leave the job silently (the session daemon and
-/// windows outlive the command that started them); any it started before
-/// joining were never in it. `None` when the job can't be set up: `child`
-/// then merely outlives an interrupted launcher.
-#[cfg(windows)]
-fn kill_on_close(child: &std::process::Child) -> Option<std::os::windows::io::OwnedHandle> {
-	use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
-
-	use windows_sys::Win32::System::JobObjects::{
-		AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-		JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-		JobObjectExtendedLimitInformation, SetInformationJobObject,
-	};
-
-	// SAFETY: no attributes, no name.
-	let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-	if job.is_null() {
-		return None;
-	}
-	// SAFETY: `job` is a fresh handle this function owns.
-	let job = unsafe { OwnedHandle::from_raw_handle(job) };
-	let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-	limits.BasicLimitInformation.LimitFlags =
-		JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
-	// SAFETY: `limits` is the extended limit information the class names,
-	// alive for the call; both handles are open.
-	let joined = unsafe {
-		SetInformationJobObject(
-			job.as_raw_handle(),
-			JobObjectExtendedLimitInformation,
-			(&raw const limits).cast(),
-			size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-		) != 0
-			&& AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0
-	};
-	joined.then_some(job)
 }
 
 #[cfg(test)]

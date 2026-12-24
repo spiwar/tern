@@ -294,6 +294,7 @@ Unknown tokens are dropped.
 | `num` | `.sf-t-num` | `color: var(--sf-c-num)`, tabular figures |
 | `ins` | `.sf-t-ins` | `color: var(--sf-c-ins)` |
 | `del` | `.sf-t-del` | `color: var(--sf-c-del)`, struck through |
+| `strike` | `.sf-t-strike` | Struck through in the text's own color |
 | `mark` | `.sf-t-mark` | Highlighted, as a search match |
 | `typo` | `.sf-t-typo` | Marked as a misspelling |
 | `icon` | `.sf-t-icon` | An icon glyph, `aria-hidden`. `.gap` is added when the next text doesn't start with a space, and sets a margin after it |

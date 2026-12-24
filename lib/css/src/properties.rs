@@ -530,6 +530,7 @@ properties! {
 		StencilTableShrink => "-stencil-table-shrink", "auto", false, false, Layout;
 		StencilTableBreak => "-stencil-table-break", "none", false, false, Layout;
 		StencilTableFloor => "-stencil-table-floor", "none", false, false, Layout;
+		StencilTableMeasure => "-stencil-table-measure", "none", false, false, Layout;
 		BoxShadow => "box-shadow", "none", false, true, Paint;
 		Opacity => "opacity", "1", false, true, Composite;
 		Transform => "transform", "none", false, true, Composite;
@@ -2003,7 +2004,7 @@ pub fn longhand<'i>(property: Property, input: &mut Parser<'i>) -> ResultAt<'i, 
 		P::StencilRimWidth => rim_width(input),
 		P::BorderCollapse => kw(input, &[K::Collapse, K::Separate]),
 		P::StencilTableShrink => kw(input, &[K::Auto, K::Widest]),
-		P::StencilTableBreak | P::StencilTableFloor => {
+		P::StencilTableBreak | P::StencilTableFloor | P::StencilTableMeasure => {
 			match input.try_parse(|i| values::keyword(i, &[K::None])) {
 				Ok(k) => Ok(Value::Keyword(k)),
 				Err(_) => values::non_negative_length(input).map(Value::Length),

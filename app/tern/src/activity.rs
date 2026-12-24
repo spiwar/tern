@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
 	agent_snapshot::DoneStats,
 	attention::{AskKind, AttentionState},
+	inbox::without_icons,
 	sealed::{self, OVERHEAD, SealError, cut, written},
 };
 
@@ -380,7 +381,7 @@ pub fn shown(panes: &[Pane]) -> Option<Shown> {
 				model:    pane.model.clone(),
 				state:    p,
 				since:    pane.since,
-				step:     pane.step.clone(),
+				step:     without_icons(pane.step.clone()),
 				progress: pane.progress,
 				tokens:   pane.tokens,
 				subs:     pane.subs,
@@ -394,12 +395,21 @@ pub fn shown(panes: &[Pane]) -> Option<Shown> {
 		working: count(AttentionState::Working),
 		waiting: count(AttentionState::Waiting),
 		since: pane.since,
-		label: pane.label.clone(),
-		message: pane.message.clone(),
-		title: pane.title.clone(),
+		label: without_icons(pane.label.clone()),
+		message: without_icons(pane.message.clone()),
+		title: without_icons(pane.title.clone()),
 		agents,
 		// Only a pane that waits has a question to answer.
-		ask: pane.ask.clone().filter(|_| phase == Phase::Waiting),
+		ask: pane
+			.ask
+			.clone()
+			.filter(|_| phase == Phase::Waiting)
+			.map(|ask| Ask {
+				text: without_icons(ask.text),
+				short: without_icons(ask.short),
+				detail: ask.detail.map(without_icons),
+				..ask
+			}),
 		done: pane
 			.done
 			.clone()
@@ -811,6 +821,14 @@ mod tests {
 		let mut works = pane("build", Working, 10);
 		works.ask = Some(ask("q2"));
 		assert_eq!(shown(&[works]).expect("shown").ask, None);
+	}
+
+	#[test]
+	fn a_session_icon_the_phone_cannot_draw_is_left_out() {
+		let mut works = pane("\u{f0e7} BUN: Fix CPU", Working, 10);
+		works.title.clone_from(&works.label);
+		let told = shown(&[works]).expect("shown");
+		assert_eq!((told.label.as_str(), told.title.as_str()), ("BUN: Fix CPU", "BUN: Fix CPU"));
 	}
 
 	#[test]

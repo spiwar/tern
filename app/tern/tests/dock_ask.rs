@@ -108,6 +108,47 @@ fn assert_inside(session: &mut Session<Tern>, tab: &str) {
 }
 
 #[test]
+fn long_permission_choices_keep_the_enter_default_in_view() {
+	const SHEET: &str = "[data-role='omp.overlay.permission']";
+	let mut session = boot("dock-permission");
+	for line in ["ready", &play("acp-permission.jsonl", 1), "wait 500"] {
+		run(&mut session, line);
+	}
+	for (width, style) in [(760, "Reader"), (420, "Console")] {
+		run(&mut session, &format!("size {width} 600"));
+		run(&mut session, &format!("palette \"Chat style: {style}\""));
+		run(&mut session, "key Enter");
+		run(&mut session, "wait 500");
+		let sheet = rects(&mut session, SHEET)[0];
+		assert!(sheet.x >= 0.0 && sheet.x + sheet.w <= f64::from(width), "{style}: {sheet:?}");
+		let buttons = format!("{SHEET} [data-role='omp.btn']");
+		let options = rects(&mut session, &buttons);
+		let labels = rects(&mut session, &format!("{buttons} > .sf-text"));
+		let primary = rects(&mut session, &format!("{buttons}[data-tone='accent']"))[0];
+		assert_eq!(options.len(), 3);
+		assert_eq!(labels.len(), options.len());
+		assert_eq!(primary, options[2]);
+		for pair in options.windows(2) {
+			let [a, b] = [pair[0], pair[1]];
+			assert!(a.x + a.w <= b.x || a.y + a.h <= b.y, "{style}: {a:?} overlaps {b:?}");
+		}
+		for (button, label) in options.iter().zip(labels) {
+			for (outer, inner) in [(sheet, *button), (*button, label)] {
+				assert!(
+					inner.w > 0.0
+						&& inner.h > 0.0
+						&& inner.x >= outer.x - 0.5
+						&& inner.y >= outer.y - 0.5
+						&& inner.x + inner.w <= outer.x + outer.w + 0.5
+						&& inner.y + inner.h <= outer.y + outer.h + 0.5,
+					"{width}px: {inner:?} outside {outer:?}"
+				);
+			}
+		}
+	}
+}
+
+#[test]
 fn a_tall_ask_stays_inside_a_split_pane() {
 	const FIXTURE: &str = "omp-panel-ask-multi.jsonl";
 	let mut session = boot("dock-ask");

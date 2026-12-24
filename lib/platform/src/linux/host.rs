@@ -267,6 +267,14 @@ impl Host {
 		self.window().show(true);
 	}
 
+	/// [`activate_app`](Self::activate_app) with another program's
+	/// `xdg_activation` token: a Wayland compositor that accepts it raises the
+	/// window though the user's focus is elsewhere. X11 activates as usual.
+	pub fn activate_app_with_token(&mut self, token: String) {
+		self.win.shared.activation_token.replace(Some(token));
+		self.window().show(true);
+	}
+
 	/// Gives the front back: minimizes the window (the server may ignore it).
 	pub fn hide_app(&mut self) {
 		self.window().mutate(Win::minimize);

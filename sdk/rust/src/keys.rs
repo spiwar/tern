@@ -145,7 +145,8 @@ impl Decoder {
 	}
 
 	/// Decides what is held: a lone `ESC` is Escape, an incomplete sequence
-	/// is dropped. A paste in progress keeps waiting for its end.
+	/// is dropped (after Alt+Escape, only a bare `[` or `O` is typed). A paste
+	/// in progress keeps waiting for its end.
 	pub fn flush(&mut self) -> Vec<Key> {
 		let mut out = Vec::new();
 		self.run(&mut out, true);
@@ -223,9 +224,21 @@ fn printable(ch: char) -> Key {
 	if ch == ' ' {
 		return Key { text: Some(" ".into()), ..Key::named("space") };
 	}
-	let lower: String = ch.to_lowercase().collect();
-	let shift = lower.chars().ne(std::iter::once(ch));
-	Key { text: Some(ch.to_string()), shift, ..Key::named(lower) }
+	let (name, shift) = fold_name(ch);
+	Key { text: Some(ch.to_string()), shift, ..Key::named(name) }
+}
+
+/// The key name and case-implied Shift of a character shared by typed text,
+/// kitty `CSI u` and `modifyOtherKeys`. A lowercase that expands to several
+/// characters (`İ`) keeps the character itself as its name.
+fn fold_name(ch: char) -> (String, bool) {
+	let mut lower = ch.to_lowercase();
+	let first = lower.next().unwrap_or(ch);
+	if lower.next().is_none() {
+		(first.to_string(), first != ch)
+	} else {
+		(ch.to_string(), false)
+	}
 }
 
 /// One UTF-8 character at the start of `b`: its length and the character
@@ -265,6 +278,10 @@ fn escape(b: &[u8], flush: bool) -> Step {
 		},
 		0x1b => match b.get(2).copied() {
 			None if !flush => Step::Wait,
+			// A bare introducer: Alt+Escape, then a typed `[` or `O`.
+			Some(b'[' | b'O') if flush && b.len() == 3 => {
+				Step::Took(2, Some(Key { alt: true, ..Key::named("escape") }))
+			},
 			Some(b'[' | b'O') => match escape(&b[1..], flush) {
 				Step::Wait => Step::Wait,
 				Step::Took(n, key) => {
@@ -412,6 +429,11 @@ const fn tilde(n: u32) -> Option<&'static str> {
 	})
 }
 
+/// First and last code point of Tern's functional private-use range
+/// (`is_functional` in `lib/term/src/keys.rs`); glyphs above it are characters.
+const FIRST_FUNCTIONAL: u32 = 57344;
+const LAST_FUNCTIONAL: u32 = 57454;
+
 /// The key of a `CSI 27;mods;code ~` (`modifyOtherKeys`) sequence.
 fn other_key(code: u32, mods: u32) -> Option<Key> {
 	let named = match code {
@@ -421,15 +443,16 @@ fn other_key(code: u32, mods: u32) -> Option<Key> {
 		127 | 8 => "backspace",
 		32 => "space",
 		_ => {
-			if code < 32 || (0x7f..0xa0).contains(&code) || (57344..=63743).contains(&code) {
+			if code < 32
+				|| (0x7f..0xa0).contains(&code)
+				|| (FIRST_FUNCTIONAL..=LAST_FUNCTIONAL).contains(&code)
+			{
 				return None;
 			}
 			let ch = char::from_u32(code)?;
-			let name: String = ch.to_lowercase().collect();
-			let mut buf = [0u8; 4];
-			let upper = name.as_bytes() != ch.encode_utf8(&mut buf).as_bytes();
+			let (name, case_shift) = fold_name(ch);
 			let mut key = Key::named(name).with_mods(mods);
-			key.shift |= upper;
+			key.shift |= case_shift;
 			if !key.ctrl && !key.alt && !key.meta {
 				key.text = Some(if key.shift {
 					ch.to_uppercase().collect()
@@ -468,13 +491,12 @@ fn kitty(f: &[Vec<u32>], mods: u32) -> Option<Key> {
 			Some(Key::named(name).with_mods(mods))
 		},
 		57399..=57427 => keypad(code).map(|name| Key::named(name).with_mods(mods)),
-		// Unmapped functional keys, media keys and lone modifiers are not
-		// delivered.
-		57344..=63743 => None,
+		// Unmapped keys inside Tern's functional table are not delivered.
+		FIRST_FUNCTIONAL..=LAST_FUNCTIONAL => None,
 		_ => {
 			let ch = char::from_u32(code)?;
-			let lower: String = ch.to_lowercase().collect();
-			Some(Key::named(lower).with_mods(mods))
+			let (name, _) = fold_name(ch);
+			Some(Key::named(name).with_mods(mods))
 		},
 	}?;
 	Some(with_text(key, f.get(2), code))

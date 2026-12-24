@@ -353,7 +353,7 @@ impl Daemon {
 			Kind::Cursor(pane) => {
 				let cursor = ok
 					.then(|| {
-						let (x, y) = lines.first()?.split_once('\t')?;
+						let (x, y) = lines.first()?.split_once(view::SEP)?;
 						Some((x.parse::<u16>().ok()?, y.parse::<u16>().ok()?))
 					})
 					.flatten();
@@ -483,7 +483,7 @@ impl Daemon {
 		self.sync_panes();
 		let capture = format!("capture-pane -p -e -C -t %{tmux} -S -{HISTORY}");
 		self.cc_command(gateway, Kind::Capture(tmux), &capture);
-		let cursor = format!("display -p -t %{tmux} '#{{cursor_x}}\t#{{cursor_y}}'");
+		let cursor = view::cursor_query(tmux);
 		self.cc_command(gateway, Kind::Cursor(tmux), &cursor);
 	}
 
@@ -765,13 +765,13 @@ mod tests {
 	fn the_view_names_only_windows_with_daemon_panes() {
 		let mut state = Session::default();
 		state.set_windows(&[
-			String::from("@1\t0\tshell\t1\t*\t80\t24\t0"),
-			String::from("@2\t1\tlogs\t0\t-\t80\t24\t0"),
+			String::from("@1,0,1,*,80,24,0,shell"),
+			String::from("@2,1,0,-,80,24,0,logs"),
 		]);
 		state.set_panes(&[
-			String::from("@1\t%1\t0\t0\t40\t24\t1\t0"),
-			String::from("@1\t%2\t41\t0\t39\t24\t0\t0"),
-			String::from("@2\t%3\t0\t0\t80\t24\t1\t0"),
+			String::from("@1,%1,0,0,40,24,1,0"),
+			String::from("@1,%2,41,0,39,24,0,0"),
+			String::from("@2,%3,0,0,80,24,1,0"),
 		]);
 		let panes = BTreeMap::from([(1, 10), (2, 11)]);
 		assert_eq!(cc_view(&state, &panes), TmuxCcView {

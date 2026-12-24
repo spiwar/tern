@@ -1175,6 +1175,8 @@ pub struct FontSystem {
 	pub(crate) ink_rows:      HashMap<(u32, u16), crate::raster::InkRows>,
 	/// Shaping results and reusable buffers.
 	pub(crate) shaping:       ShapeCache,
+	/// Buffer a paragraph's glyphs are placed in before it takes its copy.
+	pub(crate) placed:        Vec<crate::layout::PlacedGlyph>,
 	/// The registration calls that succeeded, in order
 	/// ([`FontSystem::registrations`]).
 	pub(crate) registrations: Vec<Registration>,
@@ -1230,6 +1232,7 @@ impl FontSystem {
 			inks: HashMap::default(),
 			ink_rows: HashMap::default(),
 			shaping: ShapeCache::default(),
+			placed: Vec::new(),
 			registrations: Vec::new(),
 			derived: HashMap::default(),
 			#[cfg(coretext)]

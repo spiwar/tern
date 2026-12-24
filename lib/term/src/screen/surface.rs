@@ -27,8 +27,12 @@
 //! too, but it goes on its own buffer that a mirroring terminal still
 //! forwards ([`Screen::take_surface_input`]).
 
-use std::sync::{Arc, atomic::Ordering};
+use std::{
+	borrow::Cow,
+	sync::{Arc, atomic::Ordering},
+};
 
+use memchr::memmem;
 use serde_json::{Map, Value, json};
 use stencil_encoding::base64::{Engine as _, STANDARD};
 
@@ -523,7 +527,17 @@ impl Screen {
 				return;
 			}
 		}
-		let listens = match event.get("sf").and_then(Value::as_str) {
+		if !self.surface_hears(event) {
+			return;
+		}
+		self.tsp.input.extend_from_slice(&wire::encode("e", event));
+	}
+
+	/// Whether a program reads `event` ([`Screen::surface_event`]): one
+	/// naming a surface (`sf`) needs that surface open and listening
+	/// ([`Surface::listens`]), any other some listening surface.
+	fn surface_hears(&self, event: &Value) -> bool {
+		match event.get("sf").and_then(Value::as_str) {
 			Some(sf) => self
 				.tsp
 				.surfaces
@@ -531,11 +545,49 @@ impl Screen {
 				.and_then(|key| self.tsp.surfaces.get(key))
 				.is_some_and(Surface::listens),
 			None => self.tsp.surfaces.listening(),
-		};
-		if !listens {
-			return;
 		}
-		self.tsp.input.extend_from_slice(&wire::encode("e", event));
+	}
+
+	/// `bytes` written to the program, less the host events
+	/// (`ESC _ tsp;e;<json> ESC \`) it no longer reads
+	/// ([`Screen::surface_hears`]). A window decides what to send on a
+	/// mirror that runs behind this screen: the ack for a frame it drew can
+	/// arrive after the program closed its surface and exited, and the
+	/// shell would read it as typed text. Everything else is kept as it is,
+	/// an unterminated or malformed message included.
+	#[must_use]
+	pub fn heard_surface_input<'a>(&self, bytes: &'a [u8]) -> Cow<'a, [u8]> {
+		const START: &[u8] = b"\x1b_tsp;";
+		const END: &[u8] = b"\x1b\\";
+		let mut kept: Option<Vec<u8>> = None;
+		let mut copied = 0;
+		let mut at = 0;
+		while let Some(start) = memmem::find(&bytes[at..], START).map(|i| at + i) {
+			let inner = start + START.len();
+			let Some(len) = memmem::find(&bytes[inner..], END) else {
+				break;
+			};
+			let end = inner + len + END.len();
+			let unheard = wire::split(&bytes[inner..inner + len]).is_some_and(|message| {
+				message.verb == "e"
+					&& message.params.is_empty()
+					&& serde_json::from_slice::<Value>(&message.body)
+						.is_ok_and(|event| !self.surface_hears(&event))
+			});
+			if unheard {
+				let out = kept.get_or_insert_with(|| Vec::with_capacity(bytes.len()));
+				out.extend_from_slice(&bytes[copied..start]);
+				copied = end;
+			}
+			at = end;
+		}
+		match kept {
+			None => Cow::Borrowed(bytes),
+			Some(mut out) => {
+				out.extend_from_slice(&bytes[copied..]);
+				Cow::Owned(out)
+			},
+		}
 	}
 
 	/// The host drew frame `seq` of `surface`: an `ack` is queued, coalesced

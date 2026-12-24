@@ -4,18 +4,24 @@ use stencil_color::filter as matrix;
 
 use super::*;
 
+/// The source of a seed whose slot is not known yet: larger than any quad, as
+/// the atlas around a slot is, so no pipeline is chosen for an exact copy.
+const UNPLACED: Rect = Rect::new(-1e9, -1e9, 2e9, 2e9);
+
 /// What a layer reads its backdrop for ([`Canvas::plan_backdrop`]).
 pub(super) enum Read {
 	/// Its backdrop filters' result, composited under its content (and its
 	/// sense request).
 	Composite,
-	/// The same, for glass seeding its raster with that result
-	/// ([`Canvas::plan_seed`]): only the punch lands in the parent.
-	Seed,
+	/// The same, for glass seeding its raster (this many texels per local px)
+	/// with that result ([`Canvas::plan_seed`]): only the punch lands in the
+	/// parent.
+	Seed(f32),
 	/// Vibrant ink ([`Layer::vibrancy`]): the region kept for the ink's
 	/// `fmode::VIBRANT` pass (its parameters' index in `bufs.fparams` and the
 	/// pass, whose `aux` becomes the result's atlas). Nothing composites.
-	Vibrant(usize, Op),
+	/// `late` when the ink's raster is drawn among the parent's segments.
+	Vibrant { params: usize, pass: Op, late: bool },
 }
 
 /// A backdrop read planned: its result key and where the result lies.
@@ -23,17 +29,75 @@ pub(super) struct Planned {
 	pub(super) key:        u64,
 	/// Parent device px of the result's texel 0.
 	pub(super) tex_origin: Vec2,
+	/// The atlas holding the result (`Tex::Backdrop`).
+	atlas:                 u64,
+	/// Its slot there; `None` until the parent's batch is packed.
+	slot:                  Option<[u32; 2]>,
 }
 
 /// Glass's raster seed ([`Canvas::plan_seed`]): its filtered backdrop drawn
 /// as the first thing in its raster, in the layer's local px.
 pub(super) struct Seed {
 	/// The draw, its transform and clip to be set by the raster's surface.
-	pub(super) comp: Comp,
+	pub(super) comp:     Comp,
 	/// The backdrop atlas it samples.
-	pub(super) tex:  Tex,
+	pub(super) tex:      Tex,
 	/// The backdrop's result key: the seed's item hash.
-	pub(super) key:  u64,
+	pub(super) key:      u64,
+	/// Whether every filter in the seed backdrop's chain was compiled.
+	pub(super) complete: bool,
+	/// Set while the result waits in the parent's batch, whose flush places
+	/// the draw ([`Canvas::place_seed`]).
+	late:                Option<SeedSpace>,
+}
+
+/// Texels past a slot's margin that stay filled behind everything a blur
+/// reads for the region itself: the guard ([`SLOT_GUARD`]) is one texel of
+/// the blur's deepest level wider than its taps reach, and three texels
+/// where nothing is downsampled.
+const GUARD_SLACK: u32 = 2;
+
+/// Whether a backdrop of `parent` filtered by `filters` is opaque wherever its
+/// composite samples it, up to `reach` texels past its region
+/// ([`sampled_past`]): every texel read is, and no filter reads past the
+/// `margin` texels (and the guard) the extraction fills or past what a glass
+/// pass drew, its slot.
+fn opaque_backdrop(
+	parent: &Surf,
+	filters: &[Filter],
+	margin: u32,
+	reach: Option<[u32; 2]>,
+) -> bool {
+	let Some(reach) = reach.map(|[x, y]| x.max(y)) else {
+		return false;
+	};
+	if parent.through || !parent.opaque_pixels {
+		return false;
+	}
+	let (mut glass, mut read) = (false, 0.0);
+	for f in filters {
+		match f {
+			Filter::Glass(_) | Filter::Blur(_) if glass => return false,
+			Filter::Glass(g) => {
+				glass = true;
+				read += g.margin();
+			},
+			Filter::Blur(r) => read += 3.0 * r.max(0.0),
+			Filter::Saturate(_) | Filter::Brightness(_) => {},
+			_ => return false,
+		}
+	}
+	let read = (read * parent.scale).ceil() as u32;
+	read.saturating_add(reach) <= margin + GUARD_SLACK && (!glass || reach <= margin)
+}
+
+/// How far past its region (texels per axis) a backdrop's result is sampled
+/// when composited under `m`: its quad's 1.5 px and a bilinear tap. `pitch`
+/// is the size of the px drawn, in the parent's: 1 on its own grid, more in a
+/// raster coarser than it. `None` when `m` is not upright.
+fn sampled_past(m: &Mat4, pitch: f32) -> Option<[u32; 2]> {
+	let (sx, sy, ..) = upright(m)?;
+	Some([sx, sy].map(|s| (1.5 * s * pitch + 0.5).ceil() as u32))
 }
 
 impl Canvas {
@@ -56,10 +120,11 @@ impl Canvas {
 		if shape.is_empty() {
 			return None;
 		}
-		let (seed, mut ink) = match purpose {
-			Read::Composite => (false, None),
-			Read::Seed => (true, None),
-			Read::Vibrant(params, pass) => (false, Some((params, pass))),
+		let late = matches!(purpose, Read::Vibrant { late: true, .. });
+		let (seed, mut ink, density) = match purpose {
+			Read::Composite => (false, None, scale),
+			Read::Seed(density) => (true, None, density),
+			Read::Vibrant { params, pass, .. } => (false, Some((params, pass)), scale),
 		};
 		let vibrant = ink.is_some();
 		// Sensing still uses the unfiltered shape. A clip that covers nothing
@@ -151,6 +216,10 @@ impl Canvas {
 		layer.shape.feed(&mut h);
 		(m, layer.clip).feed(&mut h);
 		(parent.origin, parent.scale).feed(&mut h);
+		// What a glass pass draws of its slot: the punch samples it on the
+		// parent's grid, a seed on its raster's.
+		let drawn = sampled_past(&m, (scale / density).max(1.0));
+		drawn.map(|r| r.map(u64::from)).feed(&mut h);
 		[rx0, ry0, rx1, ry1].feed(&mut h);
 		parent.clear.0.feed(&mut h);
 		let mut root_read = None;
@@ -169,6 +238,8 @@ impl Canvas {
 		}
 		let key = h.finish();
 		let frame = sh.frame;
+		let opaque = [tw, th] == [rw + 2 * margin, rh + 2 * margin]
+			&& opaque_backdrop(parent, filters, margin, sampled_past(&m, 1.0));
 		let space = DispSpace::from_transform(&m, shape, parent.origin, Vec2::from(tex_origin));
 		let reused = self
 			.caches
@@ -258,16 +329,20 @@ impl Canvas {
 				ext: [tw, th],
 				tex_origin: Vec2::from(tex_origin),
 				// The punch and composite pushed below.
-				comps: if sense_only || vibrant {
-					[usize::MAX; 2]
-				} else if seed {
-					[self.bufs.comps.len(), usize::MAX]
-				} else {
-					[self.bufs.comps.len(), self.bufs.comps.len() + 1]
+				comps: {
+					let at = self.bufs.comps.len();
+					let pushed = if sense_only || vibrant {
+						0
+					} else {
+						usize::from(!opaque) + usize::from(!seed)
+					};
+					at..at + pushed
 				},
+				seed: None,
 				draws,
 				space,
 				glass,
+				reach: drawn,
 				sense: sense.map(Ticket::new),
 				sense_region,
 				vibrant: ink.take(),
@@ -278,7 +353,7 @@ impl Canvas {
 			}
 			(group.atlas, None)
 		};
-		let planned = Planned { key, tex_origin: Vec2::from(tex_origin) };
+		let planned = Planned { key, tex_origin: Vec2::from(tex_origin), atlas: job.0, slot: job.1 };
 		if sense_only {
 			return None;
 		}
@@ -290,7 +365,11 @@ impl Canvas {
 					*aux = Tex::Backdrop(job.0);
 				}
 				self.place_vibrant(params, origin, planned.tex_origin, margin, [rw, rh]);
-				self.bufs.ops.push(pass);
+				if late {
+					parent.segs.push(Seg::Ops(vec![pass]));
+				} else {
+					self.bufs.ops.push(pass);
+				}
 			}
 			return Some(planned);
 		}
@@ -358,8 +437,10 @@ impl Canvas {
 		// window's page), the unfiltered content must not show through it.
 		// The punch clears what the composite leaves of them (see mode 3 in
 		// `composite.wgsl`); over an opaque result it clears nothing.
-		let punch = Comp { params: [opacity, 3.0, parent.packed_clip(), mask_kind], ..comp };
-		self.push_comp(parent, punch, Pipe::Comp(BlendMode::DestinationOut), out);
+		if !opaque {
+			let punch = Comp { params: [opacity, 3.0, parent.packed_clip(), mask_kind], ..comp };
+			self.push_comp(parent, punch, Pipe::Comp(BlendMode::DestinationOut), out);
+		}
 		// Seeding glass draws the result into its own raster instead.
 		if !seed {
 			self.push_comp(parent, comp, Pipe::Comp(BlendMode::Normal), out);
@@ -394,9 +475,10 @@ impl Canvas {
 	/// Plans glass `layer` (a backdrop filter, no filter, vibrant ink
 	/// inside), its raster drawn at `scale` texels per local px, for its
 	/// raster to start with its filtered backdrop: the backdrop's punch lands
-	/// in `parent` and the result is computed now (the parent's pending
-	/// batch flushed), for the raster to draw it ([`Seed`]) where the
-	/// parent's composite would have lain under it. Over an opaque parent,
+	/// in `parent` and the result joins the parent's batch, for the raster to
+	/// draw it ([`Seed`], placed by [`Self::place_seed`]) where the parent's
+	/// composite would have lain under it. The raster's passes run after the
+	/// batch's, so glasses that do not overlap share one. Over an opaque parent,
 	/// or a translucent one at full opacity, the pixels are the same; the ink
 	/// inside reads that face as its backdrop. `None` (nothing planned) when
 	/// `m` rotates, skews, flips or projects, or the shape misses the parent:
@@ -412,18 +494,18 @@ impl Canvas {
 		opacity: f32,
 		scale: f32,
 	) -> Option<Seed> {
-		let (sx, sy, tx, ty) = axis_aligned(m).filter(|&(sx, sy, ..)| sx > 0.0 && sy > 0.0)?;
+		let (sx, sy, tx, ty) = upright(m)?;
 		let planned =
-			self.plan_backdrop(cx, sh, parent, layer, m, shape, radii, opacity, Read::Seed)?;
-		self.flush_backdrops(cx, sh, parent);
-		let entry = self.caches.backdrops.get(&planned.key)?;
-		let (src, texel) = self.backdrop_src(entry.atlas, entry.origin, planned.tex_origin);
-		let tex = Tex::Backdrop(entry.atlas);
-		// `src` is in the parent's device px, where local px `p` lands at
-		// `p·s + b`.
-		let s = Vec2::new(sx, sy) * parent.scale;
-		let b = (Vec2::new(tx, ty) - parent.origin) * parent.scale;
-		let src = Rect::new((src.x - b.x) / s.x, (src.y - b.y) / s.y, src.w / s.x, src.h / s.y);
+			self.plan_backdrop(cx, sh, parent, layer, m, shape, radii, opacity, Read::Seed(scale))?;
+		let tex = Tex::Backdrop(planned.atlas);
+		let space = SeedSpace {
+			scale: Vec2::new(sx, sy) * parent.scale,
+			shift: (Vec2::new(tx, ty) - parent.origin) * parent.scale,
+		};
+		let (src, texel) = planned.slot.map_or((UNPLACED, Vec2::ZERO), |slot| {
+			let (src, texel) = self.backdrop_src(planned.atlas, slot, planned.tex_origin);
+			(space.local(src), texel)
+		});
 		// The layer's clip and shape clip the raster's surface already.
 		let radii = radii.clamped(&shape);
 		let (mut sr0, sr1) = radii4(&radii);
@@ -447,7 +529,25 @@ impl Canvas {
 			params: [1.0, 0.0, row_bits(NONE), mask_kind],
 			extra: [texel.x, texel.y, mask_base, mask_n],
 		};
-		Some(Seed { comp, tex, key: planned.key })
+		let late = planned.slot.is_none().then_some(space);
+		// Whether the batch's filters are compiled is known once it runs: only a
+		// kept result is sure to be whole.
+		Some(Seed { comp, tex, key: planned.key, complete: late.is_none(), late })
+	}
+
+	/// Has the flush of `parent`'s batch point composite `at`, the draw of
+	/// `seed` in its raster, at the result it still waits for.
+	pub(super) fn place_seed(parent: &mut Surf, seed: &Seed, at: usize) {
+		if let Some(space) = seed.late
+			&& let Some(batch) = parent.batch.as_mut()
+			&& let Some(job) = batch
+				.groups
+				.iter_mut()
+				.flat_map(|g| &mut g.jobs)
+				.find(|j| j.key == seed.key)
+		{
+			job.seed = Some((at, space));
+		}
 	}
 
 	/// Points vibrant ink's pass parameters `params` (index in
@@ -479,16 +579,16 @@ impl Canvas {
 		origin: [u32; 2],
 		tex_origin: Vec2,
 	) -> (Rect, Vec2) {
-		let ext = self
+		let (ext, factor) = self
 			.caches
 			.backdrop_atlases
 			.get(&atlas)
-			.map_or([1, 1], |a| a.ext);
+			.map_or(([1, 1], 1.0), |a| (a.ext, a.factor));
 		let dims = self.dims_of(Tex::Backdrop(atlas));
 		let (w, h) = (ext[0] as f32, ext[1] as f32);
 		(
 			Rect::new(tex_origin[0] - origin[0] as f32, tex_origin[1] - origin[1] as f32, w, h),
-			Vec2::new(w / dims[0] as f32, h / dims[1] as f32),
+			Vec2::new(w / (factor * dims[0] as f32), h / (factor * dims[1] as f32)),
 		)
 	}
 
@@ -631,7 +731,17 @@ impl Canvas {
 				}
 				continue;
 			}
-			let tmp = Tex::Pool(self.acquire(sh, device, ext[0], ext[1]));
+			// Vibrant ink reads its backdrop texel by texel, at full size.
+			let last = filters.iter().rposition(|f| !identity_filter(f, scale));
+			let (chain, blur) = match last.map(|i| (i, &filters[i])) {
+				// Glass draws past what is shown only when it sees a blur after it.
+				Some((i, Filter::Blur(s)))
+					if !keep && !filters[..i].iter().any(|f| matches!(f, Filter::Glass(_))) =>
+				{
+					(&filters[..i], Some(*s * scale))
+				},
+				_ => (&filters[..], None),
+			};
 			let mut extract = Vec::with_capacity(jobs.len());
 			for ((j, slot), (cell, size)) in jobs.iter().zip(&slots).zip(cell_at.iter().zip(&cells)) {
 				let from = from(j, slot);
@@ -641,7 +751,19 @@ impl Canvas {
 				p.v[2] = [j.ext[0] as f32, j.ext[1] as f32, 0.0, 0.0];
 				extract.push((self.push_fparams(p), [cell[0], cell[1], size[0], size[1]]));
 			}
-			ops.push(Op::Extract { target: tmp, extent: ext, src, slots: extract });
+			ops.push(Op::Extract { target: Tex::Dummy, extent: ext, src, slots: extract });
+			// A lone blur's extraction writes its downsampled atlas right away;
+			// the full-size texture is only made for a chain that needs it.
+			let folded = blur
+				.filter(|_| chain.iter().all(|f| identity_filter(f, scale)))
+				.and_then(|sigma| self.fold_downsample(sh, device, Tex::Dummy, ext, sigma, &mut ops));
+			let (tmp, tmp_ext, folded) = if let Some((t, w, f)) = folded {
+				(t, w, f as f32)
+			} else {
+				let full = Tex::Pool(self.acquire(sh, device, ext[0], ext[1]));
+				retarget_last(&mut ops, Tex::Dummy, full);
+				(full, ext, 1.0)
+			};
 			// Each job's plane mapping with its texel 0 at the atlas's.
 			let at_slot = |j: &BackdropJob, slot: &[u32; 2]| DispSpace {
 				tex_origin: j.space.tex_origin - Vec2::new(slot[0] as f32, slot[1] as f32),
@@ -651,10 +773,13 @@ impl Canvas {
 				.iter()
 				.zip(&slots)
 				.filter_map(|(j, slot)| {
+					let shape = j.glass?;
+					let [x, y, w, h] = j.sampled();
 					Some(GlassSlot {
 						space: at_slot(j, slot),
-						rect:  [slot[0], slot[1], j.ext[0], j.ext[1]],
-						shape: j.glass?,
+						rect: [slot[0], slot[1], j.ext[0], j.ext[1]],
+						scissor: [slot[0] + x, slot[1] + y, w, h],
+						shape,
 					})
 				})
 				.collect();
@@ -668,8 +793,20 @@ impl Canvas {
 			// is 0) lets later passes and later groups in the same batch reuse
 			// the same scratch textures instead of allocating a fresh chain per
 			// backdrop group.
-			let out = self
-				.apply_filters(cx, sh, scale, tmp, ext, &filters, true, &space, &glass, &mut ops, true);
+			let chained = self
+				.apply_filters(cx, sh, scale, tmp, ext, chain, true, &space, &glass, &mut ops, true);
+			let (out, out_ext, factor) = match blur {
+				Some(sigma) => {
+					let sigma = sigma / folded;
+					let (low, low_ext, factor) =
+						self.blur_reduced(sh, device, chained, tmp_ext, sigma, true, &mut ops, true);
+					(low, low_ext, factor * folded)
+				},
+				None => (chained, ext, 1.0),
+			};
+			if chained != tmp && chained != out {
+				self.release(chained);
+			}
 			if let Some(composed) = source {
 				self.release(composed);
 			}
@@ -694,14 +831,16 @@ impl Canvas {
 				if retargeted {
 					self.release(out);
 				}
-				self.take_target(sh, device, ext[0], ext[1])
+				self.take_target(sh, device, out_ext[0], out_ext[1])
 			};
-			self
-				.caches
-				.backdrop_atlases
-				.insert(atlas, BackdropAtlas { target, ext, used: frame });
+			self.caches.backdrop_atlases.insert(atlas, BackdropAtlas {
+				target,
+				ext,
+				factor,
+				used: frame,
+			});
 			if !retargeted {
-				ops.push(Op::Copy { src: out, dst: Tex::Backdrop(atlas), extent: ext });
+				ops.push(Op::Copy { src: out, dst: Tex::Backdrop(atlas), extent: out_ext });
 				self.release(out);
 			}
 			self.timings.backdrops += jobs.len() as u32;
@@ -714,12 +853,12 @@ impl Canvas {
 					complete,
 				});
 				let (src, texel) = self.backdrop_src(atlas, *slot, j.tex_origin);
-				for at in j.comps {
-					if let Some(c) = self.bufs.comps.get_mut(at) {
-						c.src = src;
-						c.extra[0] = texel.x;
-						c.extra[1] = texel.y;
-					}
+				let seed = j.seed.map(|(at, space)| (at, space.local(src)));
+				for (at, src) in j.comps.clone().map(|at| (at, src)).chain(seed) {
+					let c = &mut self.bufs.comps[at];
+					c.src = src;
+					c.extra[0] = texel.x;
+					c.extra[1] = texel.y;
 				}
 			}
 			// Vibrant ink's passes read the results right away.
@@ -775,7 +914,7 @@ impl Canvas {
 	) -> Tex {
 		let device = cx.device;
 		let mut cur = input;
-		for f in filters {
+		for (idx, f) in filters.iter().enumerate() {
 			// Identity steps cost a pass and change nothing.
 			if identity_filter(f, scale) {
 				continue;
@@ -808,7 +947,10 @@ impl Canvas {
 							self.blur(sh, device, cur, ext, g.sigma() * scale, true, ops, release)
 						},
 						EffectState::Ready => {
-							self.glass(sh, device, cur, ext, g, glass, scale, ops, release)
+							let tight = filters[idx + 1..]
+								.iter()
+								.all(|rf| identity_filter(rf, scale));
+							self.glass(sh, device, cur, ext, g, glass, scale, ops, release, tight)
 						},
 					}
 				},
@@ -1075,19 +1217,7 @@ impl Canvas {
 		ops: &mut Vec<Op>,
 		release: bool,
 	) -> Tex {
-		if sigma.is_nan() || sigma < 0.2 {
-			return src;
-		}
-		let (from, from_ext, folded) = match self.fold_downsample(sh, device, src, ext, sigma, ops) {
-			Some((t, w, f)) => (t, w, f as f32),
-			None => (src, ext, 1.0),
-		};
-		let (low, cw, factor) =
-			self.blur_low(sh, device, from, from_ext, sigma / folded, clamp, ops, release);
-		if release && from != src {
-			self.release(from);
-		}
-		let factor = factor * folded;
+		let (low, cw, factor) = self.blur_reduced(sh, device, src, ext, sigma, clamp, ops, release);
 		if factor <= 1.0 {
 			return low;
 		}
@@ -1102,7 +1232,36 @@ impl Canvas {
 		up
 	}
 
-	/// [`Self::blur`] of `src` without its upsample, and without folding
+	/// [`Self::blur`] of `src` without its upsample: the result, its extent
+	/// and the factor it is downsampled by; `src` itself when `sigma` blurs
+	/// nothing.
+	pub(super) fn blur_reduced(
+		&mut self,
+		sh: &Shared,
+		device: &gpu::Device,
+		src: Tex,
+		ext: [u32; 2],
+		sigma: f32,
+		clamp: bool,
+		ops: &mut Vec<Op>,
+		release: bool,
+	) -> (Tex, [u32; 2], f32) {
+		if sigma.is_nan() || sigma < 0.2 {
+			return (src, ext, 1.0);
+		}
+		let (from, from_ext, folded) = match self.fold_downsample(sh, device, src, ext, sigma, ops) {
+			Some((t, w, f)) => (t, w, f as f32),
+			None => (src, ext, 1.0),
+		};
+		let (low, cw, factor) =
+			self.blur_low(sh, device, from, from_ext, sigma / folded, clamp, ops, release);
+		if release && from != src {
+			self.release(from);
+		}
+		(low, cw, factor * folded)
+	}
+
+	/// [`Self::blur_reduced`] without folding
 	/// its halvings into the extraction that wrote `src` (so `src` stays
 	/// whole for other readers): halve resolution until sigma <= 4, then
 	/// the separable blur. Returns the result, its extent and the factor

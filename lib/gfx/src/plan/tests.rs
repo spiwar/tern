@@ -1178,3 +1178,130 @@ fn a_huge_layer_keeps_the_texel_at_its_far_edge() {
 		.expect("the layer shows");
 	assert_eq!(geom.need[0] + geom.need[2], 5, "the texel holding x = 4 + 0.25");
 }
+
+/// A draw with unknown bounds may touch any pixel, and so may the draw it is
+/// merged into, whichever came first: a pass loading its target covers all of
+/// it.
+#[test]
+fn a_draw_merged_with_an_unmeasured_one_reaches_everything() {
+	let gpu = Gpu::new().unwrap();
+	let mut renderer = Renderer::new(&gpu);
+	let canvas = &mut renderer.root;
+	canvas.bufs.globals = vec![Globals {
+		origin:   Vec2::ZERO,
+		size:     Size::new(256.0, 256.0),
+		scale:    1.0,
+		edge:     1.0,
+		viewport: Vec2::ZERO,
+	}];
+	let known = Rect::new(0.0, 0.0, 4.0, 4.0);
+	let unknown = Rect::new(f32::NAN, 0.0, 1.0, 1.0);
+	for bounds in [[unknown, known], [known, unknown]] {
+		let mut draws = Vec::new();
+		for (i, bounds) in (0..).zip(bounds) {
+			append_draw(&mut draws, Pipe::Fill, Tex::Dummy, i..i + 1, bounds);
+		}
+		assert_eq!(draws.len(), 1, "compatible draws merge");
+		assert_eq!(canvas.drawn_area(&draws, 0, [256, 256]), None, "{bounds:?}");
+	}
+}
+
+/// A backdrop magnified far past any texture still draws within its slot, and
+/// all of its region.
+#[test]
+fn a_vastly_magnified_backdrop_stays_within_its_slot() {
+	let gpu = Gpu::new().unwrap();
+	let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+	scene.fill(Rect::new(0.0, 0.0, 64.0, 64.0), Radii::ZERO, &Paint::Solid(Rgba::WHITE));
+	let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
+	for filter in [Filter::Brightness(0.5), Filter::Glass(crate::Glass::new(0.8, true))] {
+		let mut layer = Layer::new(unit);
+		layer.transform = Mat4::from_scale(Vec3::new(1e10, 1e10, 1.0));
+		layer.backdrop = vec![filter];
+		layer.backdrop_shape = Some((unit, Radii::ZERO));
+		scene.push_layer(layer);
+		scene.pop_layer();
+	}
+	let mut renderer = Renderer::new(&gpu);
+	renderer.plan_frame(&gpu, &scene, &mut NoGlyphs, 64, 64, 1.0, Rgba::TRANSPARENT);
+	let drawn: Vec<_> = renderer
+		.root
+		.bufs
+		.ops
+		.iter()
+		.filter_map(|op| match op {
+			Op::Glass { extent, slots, .. } => Some((*extent, slots[0].1)),
+			_ => None,
+		})
+		.collect();
+	let [([ew, eh], [x, y, w, h])] = drawn[..] else {
+		panic!("one glass pass: {drawn:?}");
+	};
+	assert!(w >= 64 && h >= 64 && x + w <= ew && y + h <= eh, "{drawn:?}");
+}
+
+/// A blur whose margins alone overflow the largest texture gets a slot cut to
+/// what fits, narrower than its margin.
+#[test]
+fn a_backdrop_blur_wider_than_a_texture_plans() {
+	let gpu = Gpu::new().unwrap();
+	let mut renderer = Renderer::new(&gpu);
+	crate::renderer::shared_mut(&mut renderer.sh).max_dim = 4096;
+	let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+	let bounds = Rect::new(0.0, 0.0, 64.0, 64.0);
+	scene.fill(bounds, Radii::ZERO, &Paint::Solid(Rgba::WHITE));
+	let mut layer = Layer::new(bounds);
+	layer.backdrop = vec![Filter::Blur(1400.0)];
+	layer.backdrop_shape = Some((bounds, Radii::ZERO));
+	scene.push_layer(layer);
+	scene.pop_layer();
+	renderer.plan_frame(&gpu, &scene, &mut NoGlyphs, 64, 64, 1.0, Rgba::TRANSPARENT);
+	assert!(
+		renderer
+			.root
+			.bufs
+			.ops
+			.iter()
+			.any(|op| matches!(op, Op::Extract { .. }))
+	);
+}
+
+/// Glass seeding its raster keeps that raster once a plan repeats it. Under a
+/// clip that moves every plan none repeats, so only the ink's is kept.
+#[test]
+fn seeded_rasters_are_kept_only_once_they_repeat() {
+	let gpu = Gpu::new().unwrap();
+	let kept = |clips: [f32; 4]| {
+		let mut renderer = Renderer::new(&gpu);
+		clips.map(|clip| {
+			let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+			let bounds = Rect::new(0.0, 0.0, 80.0, 64.0);
+			scene.fill(bounds, Radii::ZERO, &Paint::Solid(Rgba::WHITE));
+			scene.push_clip(Rect::new(0.0, 0.0, clip, 64.0), Radii::ZERO);
+			let mut glass = Layer::new(bounds);
+			glass.backdrop = vec![Filter::Glass(crate::Glass::new(0.5, true))];
+			glass.backdrop_shape = Some((bounds, Radii::ZERO));
+			scene.push_layer(glass);
+			let mut ink = Layer::new(bounds);
+			ink.vibrancy = Some(Vibrancy { level: crate::VibrancyLevel::Primary, dark: true });
+			scene.push_layer(ink);
+			scene.fill(Rect::new(8.0, 16.0, 12.0, 32.0), Radii::ZERO, &Paint::Solid(Rgba::WHITE));
+			scene.pop_layer();
+			scene.pop_layer();
+			scene.pop_clip();
+			// Outside the glass: the scene changes, what the glass reads does not.
+			let elsewhere = Rgba::new(clip / 80.0, renderer.sh.frame as f32 / 100.0, 0.0, 1.0);
+			scene.fill(Rect::new(110.0, 0.0, 8.0, 64.0), Radii::ZERO, &Paint::Solid(elsewhere));
+			renderer.render_offscreen(&gpu, &scene, &mut NoGlyphs, 128, 64, 1.0, Rgba::BLACK);
+			renderer
+				.root
+				.bufs
+				.ops
+				.iter()
+				.filter(|op| matches!(op, Op::Pass { target: Tex::Cache(_), .. }))
+				.count()
+		})
+	};
+	assert_eq!(kept([72.0; 4]), [1, 1, 0, 0], "the ink, then the glass, then both reused");
+	assert_eq!(kept([72.0, 70.0, 68.0, 66.0]), [1, 0, 0, 0], "the ink alone");
+}
