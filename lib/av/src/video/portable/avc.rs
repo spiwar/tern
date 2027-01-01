@@ -187,12 +187,22 @@ pub(super) fn mp4_seek(
 	track: u32,
 	base: Option<TimeBase>,
 	target: f64,
+	exact_dts: Option<i64>,
 	length_size: usize,
 ) -> super::Result<()> {
-	let mut time = Time::try_from_secs_f64(target.max(0.0)).unwrap_or_default();
+	let mut time = exact_dts
+		.and_then(|dts| base.and_then(|tb| tb.calc_time(Timestamp::from(dts))))
+		.unwrap_or_else(|| Time::try_from_secs_f64(target.max(0.0)).unwrap_or_default());
 	let mut error = None;
 	for attempt in 0..MAX_SEEK_ATTEMPTS {
-		match seek_time(format, track, base, time) {
+		let result = if attempt == 0
+			&& let Some(dts) = exact_dts
+		{
+			seek_ts(format, track, Timestamp::from(dts))
+		} else {
+			seek_time(format, track, base, time)
+		};
+		match result {
 			Ok(()) => {
 				error = None;
 				break;

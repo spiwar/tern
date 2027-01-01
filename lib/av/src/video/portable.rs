@@ -21,6 +21,8 @@
 mod android;
 #[cfg(any(target_os = "android", test))]
 mod avc;
+#[cfg(any(target_os = "android", test))]
+mod composition;
 
 use std::{
 	fs::File,
@@ -799,6 +801,8 @@ struct SymphoniaVideoStream {
 	video_track:   u32,
 	video_tb:      Option<TimeBase>,
 	video_codec:   SymphoniaVideoCodec,
+	#[cfg(target_os = "android")]
+	composition:   Option<composition::Composition>,
 	audio_track:   Option<u32>,
 	audio_decoder: Option<Box<dyn AudioDecoder>>,
 	audio_sink:    Option<Box<dyn AudioSink>>,
@@ -887,6 +891,28 @@ impl SymphoniaVideoStream {
 			}
 		}
 
+		#[cfg(target_os = "android")]
+		let composition = if vparams.codec
+			== symphonia::core::codecs::video::well_known::CODEC_ID_H264
+			&& format.format_info().format == FORMAT_ID_ISOMP4
+		{
+			composition::Composition::read(source, video_track.id)
+		} else {
+			None
+		};
+
+		#[cfg(target_os = "android")]
+		let fps = composition
+			.as_ref()
+			.and_then(|c| c.fps())
+			.map_or(fps, |f| f.clamp(1.0, 240.0));
+
+		#[cfg(target_os = "android")]
+		let duration_secs = composition
+			.as_ref()
+			.map(|c| Some(c.duration()))
+			.unwrap_or(duration_secs);
+
 		let info = VideoInfo {
 			width,
 			height,
@@ -904,6 +930,8 @@ impl SymphoniaVideoStream {
 			video_track: video_track.id,
 			video_tb: video_track.time_base,
 			video_codec,
+			#[cfg(target_os = "android")]
+			composition,
 			audio_track: audio_track_id,
 			audio_decoder,
 			audio_sink,
@@ -960,9 +988,19 @@ impl SymphoniaVideoStream {
 				continue;
 			}
 
+			#[cfg(target_os = "android")]
+			let packet_pts = self
+				.composition
+				.as_ref()
+				.and_then(|c| c.pts(packet.pts.get()))
+				.map(symphonia::core::units::Timestamp::from)
+				.unwrap_or(packet.pts);
+			#[cfg(not(target_os = "android"))]
+			let packet_pts = packet.pts;
+
 			let pts_secs = self
 				.video_tb
-				.and_then(|tb| tb.calc_time(packet.pts))
+				.and_then(|tb| tb.calc_time(packet_pts))
 				.map(|t| t.as_secs_f64())
 				.filter(|t| t.is_finite() && *t >= 0.0)
 				.unwrap_or_else(|| self.frame_index as f64 / f64::from(self.info.fps.max(1.0)));
@@ -1019,6 +1057,7 @@ impl SymphoniaVideoStream {
 						self.video_track,
 						self.video_tb,
 						secs,
+						self.composition.as_ref().and_then(|c| c.seek_dts(secs)),
 						avc.length_size(),
 					)?;
 				} else if !reprobed {
@@ -1069,10 +1108,18 @@ impl SymphoniaVideoStream {
 		};
 		#[cfg(not(target_os = "android"))]
 		let limit = 120;
+		#[cfg(target_os = "android")]
+		let tolerance = if self.composition.is_some() {
+			1e-6
+		} else {
+			0.5 / f64::from(self.info.fps.max(1.0))
+		};
+		#[cfg(not(target_os = "android"))]
+		let tolerance = 0.5 / f64::from(self.info.fps.max(1.0));
 		for _ in 0..limit {
 			match self.next_video_frame(false, 0.0)? {
 				Some(frame) => {
-					let reached = frame.pts_secs + (0.5 / f64::from(self.info.fps.max(1.0))) >= secs;
+					let reached = frame.pts_secs + tolerance >= secs;
 					latest = Some(frame);
 					if reached {
 						break;
@@ -1095,6 +1142,15 @@ impl SymphoniaVideoStream {
 			}
 			Ok(last)
 		} else {
+			#[cfg(target_os = "android")]
+			if delta == -1
+				&& let Some(target) = self
+					.composition
+					.as_ref()
+					.and_then(|c| c.previous(current_pts))
+			{
+				return self.seek(target);
+			}
 			let step = f64::from(delta) / f64::from(self.info.fps.max(1.0));
 			let target = (current_pts + step).max(0.0);
 			self.seek(target)

@@ -403,6 +403,7 @@ versions (`src/changelog.rs`).
 - With the keyboard open, an extension's prompt in omp could hide its title, its field, the reason your input was refused and Submit
 - On iPhone and iPad, pages in browser blocks fill the block at every text size, instead of ending short of its right edge or running past it
 - Icons, borders and scrolled Settings text could disappear or glitch on Qualcomm Adreno GPUs, most visibly with anti-aliasing off
+- On Android, some H.264 videos in MP4 and MOV files played unevenly and the seek bar jumped backward during playback
 - The context share and window hung off the bottom of an omp chat's message box, and holding Pull in a git block opened its menu partly off the screen
 - Notebooks opened over another block had no Back button, and going back from Hosts on Android left an accent-colored line down the drawer's edge
 - On phones, the question before deleting, discarding, quitting or forgetting something could cut a long name; it now wraps, and scrolls when taller than the screen
