@@ -201,6 +201,7 @@ versions (`src/changelog.rs`).
 #### iOS & Android
 
 - On Android, the first start after an update is faster
+- H.264 videos on Android can use hardware decoding on Qualcomm and MediaTek devices that previously fell back to software
 - Picking a font in Settings lists every family you have instead of the first 40, and says you can type a name to filter
 
 ### Fixed

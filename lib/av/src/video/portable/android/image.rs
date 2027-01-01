@@ -7,7 +7,7 @@ use std::{
 use ndk::native_window::NativeWindow;
 use ndk_sys as ffi;
 
-use super::{Result, RgbaFrame, admit_dimensions, avc, error, yuv420_8bit_to_rgba8};
+use super::{Result, RgbaFrame, admit_dimensions, avc, error, gpu::Gpu, yuv420_8bit_to_rgba8};
 
 static NEXT_TOKEN: AtomicUsize = AtomicUsize::new(1);
 static LISTENERS: parking_lot::Mutex<Vec<(usize, flume::Sender<()>)>> =
@@ -31,9 +31,12 @@ extern "C" fn image_available(context: *mut c_void, _: *mut ffi::AImageReader) {
 }
 
 pub(super) struct Reader {
-	raw:              NonNull<ffi::AImageReader>,
-	token:            usize,
-	pub(super) ready: flume::Receiver<()>,
+	raw:                   NonNull<ffi::AImageReader>,
+	token:                 usize,
+	gpu:                   Option<Box<Gpu>>,
+	logged:                bool,
+	pub(super) codec_crop: avc::CodecCrop,
+	pub(super) ready:      flume::Receiver<()>,
 }
 
 impl Drop for Reader {
@@ -49,23 +52,40 @@ impl Drop for Reader {
 }
 
 impl Reader {
-	pub(super) fn new(width: u32, height: u32) -> Result<Self> {
+	pub(super) fn new(width: u32, height: u32, private: bool) -> Result<Self> {
+		let gpu = if private {
+			Some(Box::new(Gpu::new()?))
+		} else {
+			None
+		};
 		let mut reader = ptr::null_mut();
 		// SAFETY: dimensions were admitted by the decoder; the out pointer is
-		// writable.
+		// writable. PRIVATE buffers are only sampled, never CPU-locked.
 		check(unsafe {
-			ffi::AImageReader_new(
-				width as i32,
-				height as i32,
-				ffi::AIMAGE_FORMATS::AIMAGE_FORMAT_YUV_420_888.0 as i32,
-				2,
-				&mut reader,
-			)
+			if private {
+				ffi::AImageReader_newWithUsage(
+					width as i32,
+					height as i32,
+					ffi::AIMAGE_FORMATS::AIMAGE_FORMAT_PRIVATE.0 as i32,
+					ffi::AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE.0,
+					2,
+					&mut reader,
+				)
+			} else {
+				ffi::AImageReader_new(
+					width as i32,
+					height as i32,
+					ffi::AIMAGE_FORMATS::AIMAGE_FORMAT_YUV_420_888.0 as i32,
+					2,
+					&mut reader,
+				)
+			}
 		})?;
 		let raw = NonNull::new(reader).ok_or_else(|| error("missing image reader"))?;
 		let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
 		let (wake, ready) = flume::bounded(1);
-		let reader = Self { raw, token, ready };
+		let reader =
+			Self { raw, token, gpu, logged: false, codec_crop: avc::CodecCrop::default(), ready };
 		LISTENERS.lock().push((token, wake));
 		let mut listener = ffi::AImageReader_ImageListener {
 			context:          ptr::without_provenance_mut(token),
@@ -75,6 +95,10 @@ impl Reader {
 		// integer, never dereferenced, even if a callback outlives the reader.
 		check(unsafe { ffi::AImageReader_setImageListener(raw.as_ptr(), &mut listener) })?;
 		Ok(reader)
+	}
+
+	pub(super) fn is_private(&self) -> bool {
+		self.gpu.is_some()
 	}
 
 	pub(super) fn window(&self) -> Result<NativeWindow> {
@@ -88,7 +112,12 @@ impl Reader {
 		}
 	}
 
-	pub(super) fn frame(&self, pts_secs: f64, bt709: bool, full: bool) -> Result<Option<RgbaFrame>> {
+	pub(super) fn frame(
+		&mut self,
+		pts_secs: f64,
+		bt709: bool,
+		full: bool,
+	) -> Result<Option<RgbaFrame>> {
 		let mut ptr = ptr::null_mut();
 		// SAFETY: the reader is live; acquisition writes an owned image on
 		// success.
@@ -99,13 +128,28 @@ impl Reader {
 		check(status)?;
 		let image = Image(NonNull::new(ptr).ok_or_else(|| error("missing output image"))?);
 		let mut crop = ffi::AImageCropRect { left: 0, top: 0, right: 0, bottom: 0 };
+		// SAFETY: image owns the acquired buffer and crop is writable.
+		check(unsafe { ffi::AImage_getCropRect(ptr, &mut crop) })?;
+		if let Some(gpu) = &mut self.gpu {
+			let mut buffer = ptr::null_mut();
+			// SAFETY: image is live and the out pointer is writable.
+			check(unsafe { ffi::AImage_getHardwareBuffer(ptr, &mut buffer) })?;
+			let buffer = NonNull::new(buffer).ok_or_else(|| error("missing hardware buffer"))?;
+			// SAFETY: image retains the borrowed buffer until synchronous readback
+			// ends.
+			let (width, height, pixels) = unsafe { gpu.read(buffer, crop, &self.codec_crop) }?;
+			if !self.logged {
+				tracing::info!(width, height, "Android AVC first GPU frame read back");
+				self.logged = true;
+			}
+			return Ok(Some(RgbaFrame { width, height, pixels, pts_secs }));
+		}
 		let (mut format, mut planes) = (0, 0);
 		// SAFETY: image owns the acquired buffer and all outputs point to
 		// initialized locals.
 		unsafe {
 			check(ffi::AImage_getFormat(ptr, &mut format))?;
 			check(ffi::AImage_getNumberOfPlanes(ptr, &mut planes))?;
-			check(ffi::AImage_getCropRect(ptr, &mut crop))?;
 		}
 		if !matches!(format, avc::YUV_420_888 | avc::YV12) || planes != 3 {
 			return Err(error(format_args!(
