@@ -79,9 +79,9 @@
 //! - Where pens touch the screen ([`crate::HostCaps::direct_pens`]), a pen
 //!   pressed while no finger is down is such a contact as well: it taps, pans
 //!   and long-presses as the first finger does and starts no selection drag,
-//!   though it still hovers and moves the cursor; it never pinches (a finger
-//!   landing during its press is raw), and while hovering it moves as a
-//!   pointer.
+//!   though it hovers and moves the cursor until it lifts, pans or is canceled;
+//!   it never pinches (a finger landing during its press is raw), and while
+//!   hovering it moves as a pointer.
 
 use smallvec::SmallVec;
 

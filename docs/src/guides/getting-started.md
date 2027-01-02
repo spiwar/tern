@@ -99,8 +99,7 @@ tern.command({
 	title = "Say hello",
 	icon = "sparkle",
 	run = function(cx)
-		local how = if tern.runtime.jit then "native code" else "the interpreter"
-		cx:toast("info", "Hello from " .. tern.plugin.name, "running on " .. how)
+		cx:toast("info", "Hello from " .. tern.plugin.name, "running on " .. tern.runtime.os)
 	end,
 })
 ```
@@ -209,7 +208,7 @@ output. [Command Lenses](lenses.md) explains the rules.
 
 Open the command palette and type "Say hello". The row sits in the group
 named after the plugin; choosing it shows a toast "Hello from First" with
-"running on native code" (or "the interpreter") beneath.
+"running on macos" (or your system's name) beneath.
 
 ## When something goes wrong
 

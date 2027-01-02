@@ -54,7 +54,7 @@ type RuntimeInfo = {
 | Field | Value |
 | --- | --- |
 | `os` | `"macos"`, `"linux"`, `"windows"` or `"ios"` |
-| `jit` | `true` when Luau native code generation is active for this VM; always `false` on iOS and in development builds |
+| `jit` | `true` when Luau native code generation is active for this VM; always `false` in window halves, on iOS and in development builds |
 
 See [Runtime, Budgets, and JIT](../concepts/runtime.md#jit).
 

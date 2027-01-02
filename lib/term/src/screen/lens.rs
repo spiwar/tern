@@ -12,6 +12,11 @@
 //! can't read its output, the block goes and every captured byte replays
 //! into the grid exactly as a plain terminal would have shown it.
 //!
+//! A lens may take long over a long output, so the background parser has it
+//! read off the screen's lock ([`LensRead`]): the capture leaves the screen,
+//! parsing stops behind it, and the shell mark that ended the command is
+//! handled once the capture is back.
+//!
 //! Each view patches the one before it ([`native_ops`]): its nodes are named
 //! by their place, so the nodes a growing output left as they were stay
 //! drawn and only what changed is redrawn.
@@ -20,6 +25,8 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 
+#[cfg(native)]
+use super::surface::DeferredSurface;
 use super::{Screen, surface::Anchored};
 use crate::{
 	Config,
@@ -35,32 +42,45 @@ const SCRATCH_ROWS: u16 = 8;
 /// the whole output when a block's text is wanted.
 const SCRATCH_HISTORY: usize = 1 << 20;
 
+/// Captured bytes from which a lens reads its output off the screen lock
+/// where it can: about a parse chunk, so the block of a shorter output still
+/// shows whole at once.
+#[cfg(native)]
+const DEFER_LENS_BYTES: usize = 16 * 1024;
+
 /// A command's output being diverted into its block.
 pub(super) struct Capture {
 	/// The block surface.
-	key:     SurfaceId,
+	key:       SurfaceId,
 	/// The command's reader.
-	lens:    Box<dyn Lens>,
+	lens:      Box<dyn Lens>,
 	/// The terminal the output is replayed on to resolve it into lines.
-	scratch: Box<Screen>,
+	scratch:   Box<Screen>,
 	/// The logical line being joined from wrapped rows.
-	line:    OutputLine,
+	line:      OutputLine,
 	/// Captured bytes not yet appended to the `raw` node.
-	pending: String,
+	pending:   String,
 	/// Bytes captured so far.
-	len:     usize,
+	len:       usize,
 	/// A line the lens read had visible text.
-	printed: bool,
+	printed:   bool,
 	/// Output reached the capture since the lens's last view.
-	dirty:   bool,
+	dirty:     bool,
 	/// The surface clock at the last view.
-	viewed:  Option<u64>,
+	viewed:    Option<u64>,
+	/// A view the block does not show yet.
+	view:      Option<Value>,
+	/// The lens read the whole output of the finished command.
+	ended:     bool,
+	/// The surface clock when the command ended, if the lens read its output
+	/// after that ([`Screen::lens_defers_end`]).
+	end_clock: Option<u64>,
 	/// What the anchor row replaced; `None` for a capture resumed from a
 	/// snapshot or shadowing a `ConPTY` screen whose grid rows remain intact.
-	undo:    Option<Anchored>,
+	undo:      Option<Anchored>,
 	/// Whether output continues into the main grid alongside this capture
 	/// (Windows `ConPTY` shadow mode) rather than being diverted away.
-	shadow:  bool,
+	shadow:    bool,
 }
 
 /// Where a CSI sequence goes while a command's output is diverted.
@@ -92,6 +112,9 @@ impl Capture {
 			printed: false,
 			dirty: false,
 			viewed: None,
+			view: None,
+			ended: false,
+			end_clock: None,
 			undo,
 			shadow,
 		}
@@ -147,12 +170,74 @@ impl Capture {
 		tail
 	}
 
+	/// Whether a live view is due at `now`: output came since the last one,
+	/// [`LENS_TICK`] ago or longer.
+	fn due(&self, now: u64) -> bool {
+		self.dirty
+			&& self.lens.live()
+			&& self
+				.viewed
+				.is_none_or(|at| u128::from(now.saturating_sub(at)) >= LENS_TICK.as_millis())
+	}
+
+	/// Has the lens view the output so far.
+	fn refresh(&mut self) {
+		let tail = self.tail();
+		self.lens.tail(tail);
+		if self.lens.dirty() {
+			self.view = self.lens.view();
+		}
+	}
+
+	/// Has the lens read the rest of the output and view all of it, once.
+	fn finish(&mut self, status: i32) {
+		if self.ended {
+			return;
+		}
+		self.ended = true;
+		self.drain_all();
+		self.lens.finish(status);
+		self.view = self.lens.view();
+	}
+
 	/// The op appending the pending bytes to `raw`, if any.
 	fn flush(&mut self, ops: &mut Vec<Value>) {
 		if !self.pending.is_empty() {
 			let bytes = Value::String(std::mem::take(&mut self.pending));
 			ops.push(Value::Array(vec!["text".into(), "raw".into(), "append".into(), bytes]));
 		}
+	}
+}
+
+/// A capture taken off the screen for its lens to read a long output without
+/// the screen's lock. The output that follows waits for it.
+#[cfg(native)]
+pub(crate) struct LensRead {
+	capture: Box<Capture>,
+	/// The shell mark that ended the command, to handle once its output is
+	/// read; `None` for a view while it runs.
+	end:     Option<EndMark>,
+}
+
+/// A shell mark that ends the running command.
+#[cfg(native)]
+struct EndMark {
+	/// The command's exit status.
+	status:  i32,
+	/// The `OSC 133` payload.
+	payload: Box<[u8]>,
+}
+
+#[cfg(native)]
+impl LensRead {
+	/// Has the lens read the output, without the screen.
+	pub(super) fn prepare(mut self) -> Self {
+		let _span = tracing::trace_span!("lens_read", bytes = self.capture.len).entered();
+		match &self.end {
+			Some(mark) => self.capture.finish(mark.status),
+			None => self.capture.refresh(),
+		}
+		self
 	}
 }
 
@@ -417,7 +502,7 @@ impl Screen {
 		}
 		let mut ops = Vec::new();
 		native_ops(&surface.doc, view, &mut ops);
-		self.lens_apply(block, &ops);
+		self.lens_apply(block, ops);
 		true
 	}
 
@@ -682,37 +767,107 @@ impl Screen {
 	/// After a feed, and on every pump: streams the captured bytes into
 	/// `raw` and, at most every [`LENS_TICK`] and only after new output,
 	/// refreshes the native view with the lens's tail; whether the block
-	/// changed.
+	/// changed. The background parser views a long output off the lock.
 	pub(crate) fn lens_fed(&mut self) -> bool {
 		let now = self.tsp.surfaces.clock;
 		let Some(cap) = self.shell.lens.as_deref_mut() else {
 			return false;
 		};
 		let _span = tracing::trace_span!("lens_update").entered();
+		let key = cap.key;
 		let mut ops = Vec::new();
 		cap.flush(&mut ops);
-		let due = cap
-			.viewed
-			.is_none_or(|at| u128::from(now.saturating_sub(at)) >= LENS_TICK.as_millis());
-		if cap.dirty {
-			if !cap.lens.live() {
-				cap.dirty = false;
-			} else if due {
-				cap.dirty = false;
-				cap.viewed = Some(now);
-				let tail = cap.tail();
-				cap.lens.tail(tail);
-				if cap.lens.dirty()
-					&& let Some(view) = cap.lens.view()
-					&& let Some(surface) = self.tsp.surfaces.get(cap.key)
-				{
-					native_ops(&surface.doc, Some(view), &mut ops);
-				}
+		cap.dirty &= cap.lens.live();
+		let due = cap.due(now);
+		if due {
+			cap.dirty = false;
+			cap.viewed = Some(now);
+			#[cfg(native)]
+			if self.tsp.defer_surface_work && cap.len >= DEFER_LENS_BYTES {
+				let changed = self.lens_apply(key, ops);
+				self.lens_put_off(None);
+				return changed;
+			}
+			cap.refresh();
+			if let Some(view) = cap.view.take()
+				&& let Some(surface) = self.tsp.surfaces.get(key)
+			{
+				native_ops(&surface.doc, Some(view), &mut ops);
 			}
 		}
+		self.lens_apply(key, ops)
+	}
+
+	/// Whether [`Screen::lens_fed`] would now have a lens view an output long
+	/// enough for the background parser to do it off the lock.
+	#[cfg(native)]
+	pub(crate) fn lens_read_due(&self) -> bool {
+		let now = self.tsp.surfaces.clock;
+		self
+			.shell
+			.lens
+			.as_deref()
+			.is_some_and(|cap| cap.len >= DEFER_LENS_BYTES && cap.due(now))
+	}
+
+	/// Takes the capture off the screen for its lens to read the output
+	/// ([`LensRead`]). `raw` must hold what was captured: until the capture is
+	/// back, its block shows and saves as a running command's.
+	#[cfg(native)]
+	fn lens_put_off(&mut self, end: Option<EndMark>) {
+		if let Some(capture) = self.shell.lens.take() {
+			self.tsp.deferred_surface = Some(DeferredSurface::Lens(LensRead { capture, end }));
+		}
+	}
+
+	/// Whether the shell mark `payload`, which ends the running command with
+	/// `status`, waits for its lens to read a long output off the lock; the
+	/// mark is then handled again ([`Screen::apply_lens_read`]).
+	#[cfg(native)]
+	pub(super) fn lens_defers_end(&mut self, status: i32, payload: &[u8]) -> bool {
+		let defers = self.tsp.defer_surface_work;
+		let Some(cap) = self
+			.shell
+			.lens
+			.as_deref_mut()
+			.filter(|cap| defers && !cap.ended && cap.len >= DEFER_LENS_BYTES)
+		else {
+			return false;
+		};
+		cap.end_clock = Some(self.tsp.surfaces.clock);
 		let key = cap.key;
-		self.lens_apply(key, &ops);
-		!ops.is_empty()
+		let mut ops = Vec::new();
+		cap.flush(&mut ops);
+		self.lens_apply(key, ops);
+		self.lens_put_off(Some(EndMark { status, payload: payload.into() }));
+		true
+	}
+
+	/// Puts a capture whose lens read its output back and shows the view, or
+	/// handles the mark that ended the command. A block that went meanwhile (a
+	/// reset) takes its capture along, but its command still ends.
+	#[cfg(native)]
+	pub(super) fn apply_lens_read(&mut self, read: LensRead) {
+		self.touch();
+		let LensRead { mut capture, end } = read;
+		let key = capture.key;
+		if self.tsp.surfaces.get(key).is_some() {
+			let view = capture.view.take_if(|_| end.is_none());
+			self.shell.lens = Some(capture);
+			if let Some(view) = view
+				&& let Some(surface) = self.tsp.surfaces.get(key)
+			{
+				let mut ops = Vec::new();
+				native_ops(&surface.doc, Some(view), &mut ops);
+				self.lens_apply(key, ops);
+			}
+		}
+		if let Some(mark) = end {
+			self.shell_mark(&mark.payload);
+			// Output a lens gives back to the grid may leave an update open.
+			self.end_batch();
+			self.sweep_surface_anchors();
+		}
 	}
 
 	/// Surface-clock ms until [`Screen::lens_fed`] may refresh a native
@@ -741,14 +896,13 @@ impl Screen {
 			return;
 		};
 		tracing::debug!(status, "command lens finished");
-		cap.drain_all();
-		cap.lens.finish(status);
-		let view = cap.lens.view();
+		cap.finish(status);
+		let view = cap.view.take();
 		if (view.is_none() || !cap.printed) && !cap.lens.keeps() {
 			self.lens_unwind(*cap);
 			return;
 		}
-		let clock = self.tsp.surfaces.clock;
+		let clock = cap.end_clock.unwrap_or(self.tsp.surfaces.clock);
 		let surface = self.tsp.surfaces.get(cap.key);
 		let took = surface
 			.and_then(|s| s.doc.get("b"))
@@ -762,9 +916,14 @@ impl Screen {
 			native_ops(&surface.doc, Some(view), &mut ops);
 		}
 		ops.push(json!(["set", "b", {"state": "done", "exit": status, "took": took, "age": null}]));
-		self.lens_apply(cap.key, &ops);
+		self.lens_apply(cap.key, ops);
 		if !cap.shadow() {
 			self.shell.finished_lens = Some(cap.key);
+		}
+		// Every line a lens kept takes a while to free.
+		#[cfg(native)]
+		if cap.len >= DEFER_LENS_BYTES {
+			stencil_thread::pool(stencil_thread::Qos::Background).spawn(move || drop(cap));
 		}
 		self.enforce_surface_budget();
 	}
@@ -789,7 +948,7 @@ impl Screen {
 					if let Some(surface) = self.tsp.surfaces.get(cap.key) {
 						native_ops(&surface.doc, Some(view), &mut ops);
 					}
-					self.lens_apply(cap.key, &ops);
+					self.lens_apply(cap.key, ops);
 				},
 				None => self.lens_unwind(*cap),
 			}
@@ -890,17 +1049,18 @@ impl Screen {
 		}
 	}
 
-	/// Applies `ops` to the block `key` and tells the embedder.
-	fn lens_apply(&mut self, key: SurfaceId, ops: &[Value]) {
+	/// Applies `ops` to the block `key` and tells the embedder; whether there
+	/// were any.
+	fn lens_apply(&mut self, key: SurfaceId, mut ops: Vec<Value>) -> bool {
 		if ops.is_empty() {
-			return;
+			return false;
 		}
 		let clock = self.tsp.surfaces.clock;
-		let Some(surface) = self.tsp.surfaces.get_mut(key) else {
-			return;
-		};
-		surface.doc.apply_frame(ops, clock);
-		self.surface_changed(key);
+		if let Some(surface) = self.tsp.surfaces.get_mut(key) {
+			surface.doc.apply_frame_owned(&mut ops, clock);
+			self.surface_changed(key);
+		}
+		true
 	}
 
 	/// After a snapshot's surfaces are replayed: the newest block that was
@@ -920,7 +1080,7 @@ impl Screen {
 			if resume && self.shell.lens.is_none() && self.lens_resume(key) {
 				continue;
 			}
-			self.lens_apply(key, &[json!(["set", "b", {"state": "done", "age": null}])]);
+			self.lens_apply(key, vec![json!(["set", "b", {"state": "done", "age": null}])]);
 		}
 	}
 

@@ -1,0 +1,20 @@
+# A message's time under a finger on a phone: a tap on a reply shows its line under it, as on a
+# tablet (phone-message-times-tap); with Settings › Agents › Chat › Message times on Always every
+# message keeps its line, clear of what follows (phone-message-times-always).
+size 390 844 3
+phone
+home-indicator 34
+ready
+surface-play "goldens/fixtures/omp-scrollback.jsonl" until 34
+wait 1500
+shot phone-message-times
+touch tap 1 60 499
+wait 800
+shot phone-message-times-tap
+prefs search "Message times"
+wait 500
+click ".pf-seg[aria-label='Message times'] button:nth-child(3)"
+wait 200
+prefs close
+wait 1000
+shot phone-message-times-always

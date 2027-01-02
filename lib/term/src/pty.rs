@@ -406,6 +406,9 @@ enum Output {
 	Blob(RelayedBlob),
 	Image(RelayedImage),
 	SurfaceFrame(crate::surface::Frame),
+	/// Blobs the screen's own nodes name, to look up in the blob cache
+	/// ([`Screen::take_unread_blobs`]).
+	Unread(Vec<String>),
 }
 
 impl Inbox {
@@ -1332,7 +1335,13 @@ impl Terminal {
 				}
 				n != 0
 			},
-			Backend::Remote { inbox, .. } => self.state.pump(inbox, tee),
+			Backend::Remote { inbox, .. } => {
+				let unread = self.state.screen_mut().take_unread_blobs();
+				if !unread.is_empty() {
+					inbox.enqueue(Output::Unread(unread));
+				}
+				self.state.pump(inbox, tee)
+			},
 		};
 		let missing = self.state.screen_mut().take_missing_blobs();
 		if !missing.is_empty()
@@ -1347,7 +1356,7 @@ impl Terminal {
 		}
 		self.poll_history();
 		// A lens view the tick held back shows though no more output comes.
-		changed |= self.state.screen_mut().lens_fed();
+		changed |= self.state.lens_fed();
 		self.lens_at = self
 			.screen()
 			.lens_wait()

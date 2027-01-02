@@ -57,6 +57,41 @@ fn a_session_icon_fits_its_face_at_every_interface_size() {
 	assert_fits(&mut session, 18);
 }
 
+/// Side rows with an activity line and rows without one mix in a list: their
+/// titles share an edge, and no icon makes its row taller than its text does.
+#[test]
+fn side_tab_icons_keep_row_heights_and_line_up_titles() {
+	let mut session = boot("tab-side-icons");
+	for line in [
+		"ready",
+		"tabs vertical",
+		"tabs activity on",
+		"feed goldens/fixtures/status-working.txt",
+		"tab new",
+		"ready",
+		"wait 800",
+	] {
+		run(&mut session, line);
+	}
+	let ui = &mut session.app().ui;
+	let mut row = |kind: &str| {
+		let [bounds, title, tile] = ["", " .lbl", " .tn-dk-c"].map(|part| {
+			let selector = format!("#sidebar .tn-vt .nav-row{kind}{part}");
+			let nodes = ui.query_all(&selector).expect("a selector");
+			let &[node] = nodes.as_slice() else {
+				panic!("one {selector}, not {nodes:?}");
+			};
+			ui.rect(node).raw()
+		});
+		(bounds, title, tile)
+	};
+	let (two_line, two_title, two_tile) = row(".act-on");
+	let (one_line, one_title, one_tile) = row(":not(.act-on)");
+	assert_eq!([two_line.h, one_line.h], [44.0, 30.0], "the rows' heights");
+	assert_eq!(two_title.x, one_title.x, "the titles' leading edges");
+	assert!(two_tile.h > one_tile.h, "the taller row has the larger icon");
+}
+
 #[test]
 fn holding_tab_numbers_keeps_tab_and_title_positions() {
 	let mut session = boot("tab-numbers");

@@ -506,6 +506,8 @@ impl Document {
 	/// one parent gives a conventional keyed list. Keys absent from the domain
 	/// are unmounted; a key changing parent moves without changing NodeId.
 	/// Managed children precede unmanaged children (after any `::before`).
+	/// A row that goes moves none of the others, and one with an exit plays
+	/// it where it stood.
 	pub fn reconcile_children<K: Eq + Hash + 'static, V>(
 		&mut self,
 		scope: NodeId,
@@ -517,9 +519,19 @@ impl Document {
 			return;
 		}
 		self.keyed_region::<(), K, _>(scope, Self::prune_patch_node, |doc, model| {
+			let rows: Vec<_> = rows
+				.into_iter()
+				.map(|(parent, key, props)| {
+					let old = model.current.remove(&key);
+					(parent, key, props, old)
+				})
+				.collect();
+			// Pruned once every destination is mounted: until then the others
+			// are placed around them.
+			let stale: stencil_hash::HashSet<NodeId> = model.current.values().copied().collect();
 			let mut cursors = stencil_hash::HashMap::<NodeId, usize>::default();
 			let mut last: Option<(NodeId, usize)> = None;
-			for (parent, key, props) in rows {
+			for (parent, key, props, old) in rows {
 				assert!(
 					doc.inclusive_ancestors(parent).any(|n| n == scope),
 					"key destination outside its owner scope"
@@ -535,8 +547,21 @@ impl Document {
 							.unwrap_or_else(|| doc.patch_cursor(parent)),
 					));
 				}
+				if model.repeated(&key) {
+					continue;
+				}
 				let cursor = &mut last.as_mut().unwrap().1;
-				model.item(doc, parent, cursor, key, |doc, parent, old, key| {
+				let old = old.filter(|&node| doc.reclaim(node));
+				if old.is_some() {
+					while doc
+						.children(parent)
+						.get(*cursor)
+						.is_some_and(|child| stale.contains(child))
+					{
+						*cursor += 1;
+					}
+				}
+				model.put(doc, parent, cursor, key, old, |doc, parent, old, key| {
 					if let Some(node) = old {
 						patch(doc, node, key, &props);
 						node
@@ -642,14 +667,7 @@ impl<K: Eq + Hash> Keyed<K> {
 	}
 
 	fn take_live(&mut self, doc: &mut Document, key: &K) -> Option<NodeId> {
-		let old = self.current.remove(key).filter(|&n| doc.contains(n));
-		if let Some(node) = old {
-			if doc.is_exiting(node) {
-				doc.cancel_exit(node);
-			}
-			doc.reclaim_from_exit(node);
-		}
-		old
+		self.current.remove(key).filter(|&node| doc.reclaim(node))
 	}
 
 	/// Keeps rows under a skipped memo that have not moved to a different
@@ -673,6 +691,20 @@ impl<K: Eq + Hash> Keyed<K> {
 			return;
 		}
 		let old = self.take_live(doc, &key);
+		self.put(doc, parent, cursor, key, old, render);
+	}
+
+	/// Places the row of `key` at the cursor: its live element `old`, or a
+	/// new one from `render`.
+	fn put(
+		&mut self,
+		doc: &mut Document,
+		parent: NodeId,
+		cursor: &mut usize,
+		key: K,
+		old: Option<NodeId>,
+		render: impl FnOnce(&mut Document, NodeId, Option<NodeId>, &K) -> NodeId,
+	) {
 		let before = doc.children(parent).get(*cursor).copied();
 		if let Some(node) = old
 			&& before != Some(node)
@@ -709,6 +741,19 @@ impl Document {
 				self.prune_now(node);
 			}
 		}
+	}
+
+	/// Takes a keyed row back from an exit of its own or around it. False
+	/// when it is gone.
+	fn reclaim(&mut self, node: NodeId) -> bool {
+		if !self.contains(node) {
+			return false;
+		}
+		if self.is_exiting(node) {
+			self.cancel_exit(node);
+		}
+		self.reclaim_from_exit(node);
+		true
 	}
 
 	fn prune_patch_node(&mut self, node: NodeId) {
@@ -1514,6 +1559,52 @@ mod retained_tests {
 		render(&mut doc, body, &[(2, "changed")], false);
 		assert_eq!(doc.children(root), [head, tail]);
 		assert!(!doc.contains(one) && !doc.contains(two));
+	}
+
+	/// Reconciles `keys` as rows of `parent`, each fading out once dropped.
+	fn fading_rows(doc: &mut Document, parent: NodeId, keys: &[u8]) {
+		doc.reconcile_children(
+			parent,
+			keys.iter().map(|&key| (parent, key, ())),
+			|doc, _, _, ()| {
+				let row = doc.create(Tag::Div);
+				doc.set_state(row, TemplateExit(crate::ExitTransition::fade(200.)));
+				row
+			},
+			|_, _, _, ()| {},
+		);
+	}
+
+	#[test]
+	fn rows_dropped_from_a_keyed_list_leave_the_others_in_place() {
+		let mut doc = Document::new();
+		let parent = doc.create(Tag::Div);
+		doc.append(doc.body(), parent);
+		let tail = doc.append_text(parent, "unmanaged");
+		fading_rows(&mut doc, parent, &[1, 2, 3, 4]);
+		doc.update(0.0);
+		let [one, two, three, four, _] = doc.children(parent).try_into().unwrap();
+
+		// The dropped rows fade where they stood.
+		fading_rows(&mut doc, parent, &[5, 2, 4]);
+		let five = doc.children(parent)[0];
+		assert_eq!(doc.children(parent), [five, one, two, three, four, tail]);
+		assert!(doc.is_exiting(one) && doc.is_exiting(three));
+
+		// Reordered while they fade, one of them back.
+		fading_rows(&mut doc, parent, &[4, 3, 2]);
+		assert!(!doc.is_exiting(three));
+		let kept: Vec<_> = doc
+			.children(parent)
+			.iter()
+			.copied()
+			.filter(|&n| !doc.is_exiting(n))
+			.collect();
+		assert_eq!(kept, [four, three, two, tail]);
+
+		doc.update(doc.now + 216.0);
+		doc.update(doc.now + 16.0);
+		assert_eq!(doc.children(parent), [four, three, two, tail]);
 	}
 
 	#[test]

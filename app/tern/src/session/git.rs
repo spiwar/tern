@@ -474,7 +474,7 @@ impl super::Session {
 	pub(super) fn poll_repos(&mut self) -> bool {
 		let _span = tracing::trace_span!("git_results").entered();
 		let Polled { changed, created } = self.repos.poll();
-		crate::filetree::lend::sync(self);
+		let lent = crate::filetree::lend::poll(self);
 		let noted = self.toast_repo_notes();
 		let opened = !created.is_empty();
 		if opened {
@@ -483,7 +483,7 @@ impl super::Session {
 		for root in created {
 			self.open_git(root);
 		}
-		changed || noted || opened
+		changed || lent || noted || opened
 	}
 
 	/// Changes whenever Tern itself may have made or removed a checkout (a

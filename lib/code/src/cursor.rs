@@ -47,12 +47,15 @@ pub fn radii(shape: Option<CaretShape>, b: Rect) -> gfx::Radii {
 	shape.map_or_else(|| gfx::Radii::all(1.0), |s| s.radii(b))
 }
 
-/// The opacity a focused caret of `shape` fills its box with.
-pub fn fill_alpha(shape: Option<CaretShape>) -> f32 {
-	if shape.is_some_and(CaretShape::covers) {
-		BLOCK_ALPHA
-	} else {
-		1.0
+/// Fill opacity after focus and blink are applied. An unfocused block
+/// keeps its outline (`None`); an unfocused thin caret stays dimly filled
+/// like the terminal's bar and underline.
+pub fn fill_alpha(shape: Option<CaretShape>, focused: bool, blink: f32) -> Option<f32> {
+	match (focused, shape.is_some_and(CaretShape::covers)) {
+		(true, false) => Some(1.0 - blink),
+		(true, true) => Some((1.0 - blink) * BLOCK_ALPHA),
+		(false, false) => Some(0.4),
+		(false, true) => None,
 	}
 }
 
@@ -160,6 +163,21 @@ mod tests {
 		assert_eq!(shaped(Some(CaretShape::Bar), cell), shaped(None, cell));
 		assert_eq!(shaped(Some(CaretShape::Block), cell), cell);
 		assert_eq!(shaped(Some(CaretShape::Underline), cell), Rect::new(10.0, 34.0, 8.0, THIN));
+	}
+
+	#[test]
+	fn thin_carets_stay_visible_after_focus_leaves_during_a_blink() {
+		for shape in [None, Some(CaretShape::Bar), Some(CaretShape::Underline)] {
+			let focused = fill_alpha(shape, true, 0.0).unwrap();
+			let unfocused = fill_alpha(shape, false, 1.0).unwrap();
+			assert_eq!(fill_alpha(shape, true, 1.0), Some(0.0));
+			assert!(0.0 < unfocused && unfocused < focused);
+			assert_eq!(fill_alpha(shape, false, 0.0), Some(unfocused));
+		}
+		for shape in [Some(CaretShape::Block), Some(CaretShape::Soft)] {
+			assert!(fill_alpha(shape, true, 0.0).is_some_and(|alpha| alpha > 0.0));
+			assert_eq!(fill_alpha(shape, false, 0.0), None, "outline instead of fill");
+		}
 	}
 
 	#[test]

@@ -2165,23 +2165,31 @@ public final class StencilActivity extends NativeActivity {
             send(PREEDIT, "", 0, 0);
             if (!text.isEmpty()) {
                 send(COMMIT, text, 0, 0);
-                base += text.length();
-                committed.append(text);
-                int line = committed.lastIndexOf("\n") + 1;
-                if (line > 0) {
-                    committed.delete(0, line);
-                }
-                int excess = committed.length() - COMMITTED_TAIL;
-                if (excess > 0) {
-                    // Never keep the low half of a surrogate pair at the start.
-                    if (Character.isLowSurrogate(committed.charAt(excess))) {
-                        excess++;
-                    }
-                    committed.delete(0, excess);
-                }
+                remember(text);
             }
             releaseReturn();
             updateSelection();
+        }
+
+        /**
+         * Adds {@code text}, which native code got before the editable, to the
+         * committed tail; the editable then starts after it.
+         */
+        private void remember(String text) {
+            base += text.length();
+            committed.append(text);
+            int line = committed.lastIndexOf("\n") + 1;
+            if (line > 0) {
+                committed.delete(0, line);
+            }
+            int excess = committed.length() - COMMITTED_TAIL;
+            if (excess > 0) {
+                // Never keep the low half of a surrogate pair at the start.
+                if (Character.isLowSurrogate(committed.charAt(excess))) {
+                    excess++;
+                }
+                committed.delete(0, excess);
+            }
         }
 
         /**
@@ -2675,10 +2683,17 @@ public final class StencilActivity extends NativeActivity {
                 heldReturn.add(new int[] {kind, keyCode, event.getMetaState()});
                 return true;
             }
+            String typed = keyText(event);
             if (kind == KEY_DOWN || kind == KEY_REPEAT) {
-                if (event.getKeyCode() == KeyEvent.KEYCODE_DEL) {
+                if (keyCode == KeyEvent.KEYCODE_DEL) {
                     // The input method drops the character it deleted from its own copy.
                     takeCommitted(1, true);
+                } else if (!typed.isEmpty() && composing.length() == 0 && !event.isCtrlPressed()
+                        && !event.isAltPressed() && !event.isMetaPressed()) {
+                    // Samsung Keyboard types Space and symbols in Korean as keys, then
+                    // re-marks the text from the syllable before them to compose over it.
+                    remember(typed);
+                    updateSelection();
                 } else {
                     // Other keys change the field in ways no mirror follows.
                     committed.setLength(0);
@@ -2687,7 +2702,7 @@ public final class StencilActivity extends NativeActivity {
             // Keep IME keys in the same FIFO as commits: dispatching to the NDK
             // input queue would let Enter overtake a preceding clipboard commit.
             // Hardware events still go through NativeActivity's untouched queue.
-            send(kind, keyText(event), event.getKeyCode(), event.getMetaState());
+            send(kind, typed, keyCode, event.getMetaState());
             return true;
         }
 

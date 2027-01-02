@@ -19,7 +19,7 @@
 //! let env = Env { surfaces: screen.surfaces(), dark, reduce_motion,
 //!     font: 13.0, ui_font: 13.0, cell: (7.8, 17.0), advance: 7.8, now: ui.now,
 //!     visible: true, sized_headings: false, theme_markdown: false, split_diffs: false,
-//!     tab_width: 3, fold_work: false, fold_finished: false,
+//!     tab_width: 3, plain_ask: false, fold_work: false, fold_finished: false,
 //!     expand_thoughts: false, thought_lines: 1, wrap_code: true, chat: Chat::Reader,
 //!     focused: true,
 //!     fold_unfocused: true,
@@ -28,6 +28,7 @@
 //!     intro: Intro::Shockwave,
 //!     settings_window: false, native_editing: true, markdown_composer: false,
 //!     plain_links: false, run_code: true, native_output: true,
+//!     times: MessageTimes::OnDemand,
 //!     images: Some(images.clone()), images_version: images.revision(), web: None };
 //! let synced = view.sync(ui, surface, &env);
 //! ui.update(now); // the frame's style and layout
@@ -92,6 +93,7 @@
 //! ([`find`]): opened if folded away, marked and measured for scrolling.
 
 pub mod agents;
+mod ask_deck;
 mod attach;
 mod bar;
 pub mod clock;
@@ -118,6 +120,7 @@ mod swipe;
 pub mod tape;
 pub mod text;
 pub mod thoughts;
+mod times;
 pub mod tokens;
 mod transition;
 pub mod tray;
@@ -136,6 +139,7 @@ pub use self::{
 		meter::Wave,
 		run::{Ran, RunId, Shell},
 	},
+	times::MessageTimes,
 	view::{
 		Attachment, AttachmentKind, Caption, CaptionState, Chat, ChatWidth, Checkout, CommitCard,
 		CopiedTable, Draft, Env, FileKind, Hosts, Intro, LocalDraft, MarkdownAt, MenuItem, Output,

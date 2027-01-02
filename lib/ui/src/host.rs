@@ -42,9 +42,9 @@ pub struct HostCaps {
 	pub kinetic_wheel:     bool,
 	/// Whether pens touch the screen they point at (iOS, Android): a pen
 	/// pressed while no finger is down then pans, taps and long-presses as a
-	/// finger does and starts no text selection, though it still hovers
-	/// ([`crate::input`]'s touch rules). Off by default: a desktop tablet's
-	/// pen is a precise pointer, like a mouse.
+	/// finger does and starts no text selection, though it hovers until that
+	/// contact ends ([`crate::input`]'s touch rules). Off by default: a desktop
+	/// tablet's pen is a precise pointer, like a mouse.
 	pub direct_pens:       bool,
 	/// Whether the host shows the system edit menu
 	/// ([`Document::show_edit_menu`], iOS and Android): a long press that

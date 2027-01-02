@@ -77,8 +77,19 @@
 					color 0.1s var(--ease),
 					box-shadow 0.1s var(--ease);
 			}
+			/* the icon fills the height its row has: 28px beside a title and its activity line, 24px
+		   beside a title alone, whose badge would reach the next row. Both take one width, so
+		   titles align; the margins take back the clear edge round the tiles (deck.css .tn-dk-c) */
+			.tn-tab-icon {
+				justify-content: center;
+				width: 28px;
+				margin-inline: -1px;
+			}
 			.tn-dk {
-				--dk: 18px;
+				--dk: 24px;
+			}
+			&.act-on .tn-dk {
+				--dk: 28px;
 			}
 			/* the title gives way last (tabbar.rs meta, .keys): from its own width, the shortcut beside it takes the
 		   whole shrink (a weight that leaves the title under a 1/128 px share, short of an ellipsis) until it is

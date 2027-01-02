@@ -1798,6 +1798,12 @@
 		.ki-row .ki-cb {
 			margin-right: -1px;
 		}
+		.ki-row .fic {
+			width: 13px;
+			height: 13px;
+			flex: none;
+			color: var(--t3);
+		}
 		.ki-folder {
 			color: var(--t2);
 			font-weight: 500;
@@ -1815,12 +1821,6 @@
 			}
 			&.closed .fchev {
 				transform: rotate(-90deg);
-			}
-			.fic {
-				width: 13px;
-				height: 13px;
-				flex: none;
-				color: var(--t3);
 			}
 		}
 		.ki-count {

@@ -1553,18 +1553,10 @@ fn preamble(texts: &[&str]) -> usize {
 
 /// Names laid out in columns (`ls -C` style, column-major) in reading order.
 fn column_major<'a>(block: &[&'a str]) -> Vec<&'a str> {
-	let rows: Vec<Vec<(usize, &'a str)>> = block.iter().map(|&l| words(l)).collect();
-	let mut starts: Vec<usize> = rows.iter().flatten().map(|w| w.0).collect();
-	starts.sort_unstable();
-	starts.dedup();
-	starts
-		.iter()
-		.flat_map(|s| {
-			rows
-				.iter()
-				.filter_map(move |r| r.iter().find(|w| w.0 == *s).map(|w| w.1))
-		})
-		.collect()
+	let mut words: Vec<(usize, &'a str)> = block.iter().flat_map(|&l| words(l)).collect();
+	// Stable: a column's names keep the order of their rows.
+	words.sort_by_key(|&(start, _)| start);
+	words.into_iter().map(|(_, word)| word).collect()
 }
 
 /// A wrapping grid of name chips.

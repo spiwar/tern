@@ -1117,6 +1117,20 @@ pub struct WindowConfig {
 	pub intervals:   (i32, i32),
 }
 
+#[cfg(all(test, target_os = "linux"))]
+impl WindowConfig {
+	/// The config of a surface no display ever makes, for tests without EGL.
+	pub fn stub() -> Self {
+		Self {
+			// SAFETY: no EGL call gets it.
+			config:      unsafe { egl::Config::from_ptr(std::ptr::null_mut()) },
+			translucent: false,
+			alpha:       false,
+			intervals:   (0, 1),
+		}
+	}
+}
+
 // SAFETY: a config is a process-wide handle of the display.
 unsafe impl Send for WindowConfig {}
 // SAFETY: as for `Send`.

@@ -77,7 +77,12 @@ pub(super) fn tag(doc: &mut Document, prefs: prefs::Prefs) {
 			stencil_i18n::tr!("prefs.agents.password"),
 			"sudo ssh passphrase prompt echo notify notification shell background",
 		),
+		(stencil_i18n::tr!("prefs.agents.ask_swipe_cards"), "omp ask booldeck forms yes no skip"),
 		(stencil_i18n::tr!("prefs.agents.fold_work"), "tool calls work worked expand collapse steps"),
+		(
+			stencil_i18n::tr!("prefs.agents.message_times"),
+			"timestamp clock when date footer duration tokens cost sent finished",
+		),
 		(stencil_i18n::tr!("prefs.agents.fold_finished"), "done settled hide steps collapse"),
 		(stencil_i18n::tr!("prefs.agents.fold_thinking"), "thoughts expand reasoning collapse"),
 		(stencil_i18n::tr!("prefs.agents.thought_lines"), "thought lines thinking lines max lines"),

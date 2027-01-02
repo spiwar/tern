@@ -30,7 +30,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use stencil_code::git::Kind;
+use stencil_code::{cursor, git::Kind};
 use stencil_kit::caret::{self, CaretShape, CursorStyle};
 use stencil_markdown::edit::Selection as TreeSelection;
 use stencil_ui::{
@@ -62,44 +62,43 @@ const RING: (f32, f32) = (2.0, 2.0);
 #[derive(Default)]
 pub struct Overlay {
 	/// Selection rects.
-	pub sel:    Vec<gfx::Rect>,
+	pub sel:   Vec<gfx::Rect>,
 	/// The caret's cell: x at the caret, as wide as the character after it
 	/// (set only for a block or underline), its line's height.
-	pub caret:  Option<gfx::Rect>,
+	pub caret: Option<gfx::Rect>,
 	/// The gap cursor's line (zero height at the gap).
-	pub gap:    Option<gfx::Rect>,
+	pub gap:   Option<gfx::Rect>,
 	/// The selected node's border box.
-	pub ring:   Option<gfx::Rect>,
+	pub ring:  Option<gfx::Rect>,
 	/// The caret's shape (`None`: the editor's bar).
-	pub shape:  Option<CaretShape>,
+	pub shape: Option<CaretShape>,
 	/// How far the blink has hidden the caret (0 shown, 1 hidden; between
 	/// while a smooth blink fades).
-	pub blink:  f32,
+	pub blink: f32,
 	/// The caret's box mid-glide, in place of its shaped cell.
-	pub glide:  Option<gfx::Rect>,
+	pub glide: Option<gfx::Rect>,
 	/// The caret's trails and pulses this frame.
-	pub fx:     Vec<caret::Shape>,
-	/// The editor is not focused: the caret shows hollow, the selection
-	/// dimmed.
-	pub hollow: bool,
+	pub fx:    Vec<caret::Shape>,
+	/// Whether to dim the selection and dim or outline the caret.
+	unfocused: bool,
 	/// Git change marks: a block's rect and what changed in it
 	/// ([`Kind::Deleted`]: lines deleted above it).
-	pub marks:  Vec<(gfx::Rect, Kind)>,
+	pub marks: Vec<(gfx::Rect, Kind)>,
 	/// The selection find was opened on, tinted under its matches.
-	pub scope:  Vec<gfx::Rect>,
+	pub scope: Vec<gfx::Rect>,
 	/// Find's matches on screen, each with whether it is the current one.
-	pub found:  Vec<(gfx::Rect, bool)>,
+	pub found: Vec<(gfx::Rect, bool)>,
 	/// The matches fade out until this time (ms; 0: not fading).
-	pub fade:   f64,
+	pub fade:  f64,
 	/// Passages commented on, on screen, each with whether its comment is
 	/// open.
-	pub notes:  Vec<(gfx::Rect, bool)>,
+	pub notes: Vec<(gfx::Rect, bool)>,
 	/// Colors: caret, selection, unfocused selection, added, modified,
 	/// deleted, match, current match, commented passage, the open comment's,
 	/// read from their properties when they change.
-	vars:       [VarColor; 10],
+	vars:      [VarColor; 10],
 	/// The colors as last read ([`VARS`]' order).
-	colors:     [Rgba; 10],
+	colors:    [Rgba; 10],
 }
 
 /// The custom properties of the colors.
@@ -197,7 +196,11 @@ impl Painted for OverlayPainted {
 		if fade < 1.0 && !o.found.is_empty() {
 			cx.request_frame();
 		}
-		let sel = if o.hollow { o.colors[2] } else { o.colors[1] };
+		let sel = if o.unfocused {
+			o.colors[2]
+		} else {
+			o.colors[1]
+		};
 		for r in &o.sel {
 			cx.scene.fill(
 				*r + gfx::Vec2::new(x0, y0),
@@ -208,7 +211,11 @@ impl Painted for OverlayPainted {
 		if let Some(r) = o.ring {
 			let (w, out) = RING;
 			let rect = r.outset(out) + gfx::Vec2::new(x0, y0);
-			let ink = if o.hollow { o.colors[2] } else { o.colors[0] };
+			let ink = if o.unfocused {
+				o.colors[2]
+			} else {
+				o.colors[0]
+			};
 			outline(cx.scene, rect, w, &gfx::Paint::Solid(ink));
 		}
 		if let Some(g) = o.gap
@@ -225,23 +232,17 @@ impl Painted for OverlayPainted {
 		if let Some(c) = o.caret
 			&& o.blink < 1.0
 		{
-			let rect = o.glide.map_or_else(
-				|| stencil_code::cursor::shaped(o.shape, c.translate(x0, y0)),
-				|g| g.translate(x0, y0),
-			);
-			if o.hollow {
-				// Unfocused: a 1 px outline.
-				let one = 1.0 / cx.scale.max(1.0);
-				outline(cx.scene, rect, one, &gfx::Paint::Solid(o.colors[0]));
+			let rect = o
+				.glide
+				.map_or_else(|| cursor::shaped(o.shape, c.translate(x0, y0)), |g| g.translate(x0, y0));
+			let ink = o.colors[0];
+			if let Some(alpha) = cursor::fill_alpha(o.shape, !o.unfocused, o.blink) {
+				let radii = cursor::radii(o.shape, rect);
+				cx.scene
+					.fill(rect, radii, &gfx::Paint::Solid(ink.fade(alpha)));
 			} else {
-				let a = (1.0 - o.blink) * stencil_code::cursor::fill_alpha(o.shape);
-				let ink = if a < 1.0 {
-					o.colors[0].fade(a)
-				} else {
-					o.colors[0]
-				};
-				let radii = stencil_code::cursor::radii(o.shape, rect);
-				cx.scene.fill(rect, radii, &gfx::Paint::Solid(ink));
+				let one = 1.0 / cx.scale.max(1.0);
+				outline(cx.scene, rect, one, &gfx::Paint::Solid(ink));
 			}
 		}
 	}
@@ -442,7 +443,7 @@ fn follow_caret(ed: &mut MarkdownEditor, ui: &mut Document, caret: Option<gfx::R
 		ed.travel.hide();
 		return;
 	};
-	let to = stencil_code::cursor::shaped(ed.cursor.shape, cell);
+	let to = cursor::shaped(ed.cursor.shape, cell);
 	if ed.travel.target() == Some(to) {
 		return;
 	}
@@ -486,7 +487,7 @@ pub fn step_caret(ed: &mut MarkdownEditor, ui: &mut Document, now: f64) -> bool 
 }
 
 /// Blinks the caret (and the gap cursor), switching or fading as the caret
-/// style says, waking for its next change ([`stencil_code::cursor::blink`]),
+/// style says, waking for its next change ([`cursor::blink`]),
 /// and dims it all when the editor loses focus.
 pub fn blink(ed: &MarkdownEditor, ui: &mut Document, now: f64) {
 	let focused = ui.focused() == Some(ed.editor.root());
@@ -495,15 +496,15 @@ pub fn blink(ed: &MarkdownEditor, ui: &mut Document, now: f64) {
 		&& ed.editor.editable()
 		&& (sel.cursor().is_some() || sel.is_gap())
 		&& ed.cursor.blink;
-	let (hidden, wake) = stencil_code::cursor::blink(ed.cursor, blinking, ed.epoch, now);
+	let (hidden, wake) = cursor::blink(ed.cursor, blinking, ed.epoch, now);
 	if let Some(at) = wake {
 		ui.wake_at(at);
 	}
 	let mut o = ed.overlay.borrow_mut();
-	let hollow = !focused;
-	if o.blink != hidden || o.hollow != hollow {
+	let unfocused = !focused;
+	if o.blink != hidden || o.unfocused != unfocused {
 		o.blink = hidden;
-		o.hollow = hollow;
+		o.unfocused = unfocused;
 		drop(o);
 		ui.mark_paint(ed.over);
 	}

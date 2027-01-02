@@ -2,7 +2,7 @@
 # state, the focused pane's icon beside the title it names. Text tabs draw every icon as a
 # monochrome symbol (a color emoji too) and a state recolors it: an agent working (OSC 7501)
 # breathes --live, one waiting on you is --warn; out of sight, a finish is --ok, a
-# failure --bad, the bell --accent. Full-color Deck tiles wear the state as a pip instead. A tab's
+# failure --bad, the bell --accent. Full-color Deck tiles wear the state as a badge instead. A tab's
 # color label ends its row. Tiles (text tabs), dock and float (their own faces), rail (Deck icons)
 # and the vertical list.
 ready

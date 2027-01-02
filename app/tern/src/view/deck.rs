@@ -37,7 +37,7 @@
 //! monochrome symbol that a mark recolors (a color emoji drawn in one ink
 //! by CSS `filter: monochrome()`, which Tern registers
 //! ([`super::monochrome`]), as a monochrome font would); a full-color tile
-//! wears the mark as a pip on its corner. A mark that changes on a mounted
+//! wears the mark as a badge on its corner. A mark that changes on a mounted
 //! icon eases in; newly mounted icons show theirs at rest.
 
 use stencil_i18n::tr;

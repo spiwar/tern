@@ -4460,12 +4460,10 @@ fn sync_head(
 	if pane.file().is_some() {
 		view.body.show_facts(ui, &facts);
 	}
-	let file = pane.file().map(|b| FileHead {
-		dirty: b.dirty,
-		preview: b.preview,
-		saving,
-		icon: b.glyph().icon(),
-	});
+	let file =
+		pane
+			.file()
+			.map(|b| FileHead { dirty: b.dirty, preview: b.preview, saving, icon: b.icon() });
 	// The process table and Carly have no directory to name; a file block's
 	// toolbar names its location, a git block's its branch, a SQLite block's
 	// its database. A file's page without a title goes by the file's name.
@@ -5025,23 +5023,28 @@ pub fn focus_grid(app: &mut Tern) {
 		return;
 	}
 	// A registered block hands them to its view
-	// ([`super::block::Factory::focus`]).
-	if let Some(focus) = app.stage.mounted.factory(id).and_then(|f| f.focus) {
+	// ([`super::block::Factory::focus`]); one still loading has none to take
+	// them yet, and gets them from the sync that shows it.
+	let registered = app.stage.mounted.factory(id).and_then(|f| f.focus);
+	if let Some(focus) = registered {
 		focus(app, id);
-		return;
 	}
 	let Tern { ui, stage, .. } = app;
-	if let Some(handle) = stage.grid_handle(id) {
+	if registered.is_none()
+		&& let Some(handle) = stage.grid_handle(id)
+	{
 		handle.with_grid(ui, |grid, doc| {
 			if !grid.focused(doc) {
 				grid.focus(doc);
 			}
 		});
 	} else if ui.focused().is_some_and(|f| {
-		// A click in a browser page focuses its block, not an element: one
-		// left in another block would take the keys back when a dialog
-		// over the page closes.
-		ui.has_class(f, "tv-input") || ui.closest(f, ".tn-pane").is_some_and(|p| Some(p) != mine)
+		// Left in another block, they would type there, and its queued
+		// `FocusIn` ([`mount_pane`]) would claim the focus back. A click in a
+		// browser page focuses its block, not an element, so the same goes
+		// when a dialog over the page closes.
+		(registered.is_none() && ui.has_class(f, "tv-input"))
+			|| ui.closest(f, ".tn-pane").is_some_and(|p| Some(p) != mine)
 	}) {
 		ui.blur();
 	}

@@ -1135,22 +1135,53 @@
 			}
 		}
 		.dw-rg {
+			display: flex;
+			justify-content: space-between;
+			align-items: center;
 			margin: 10px 20px 4px;
 			font: 500 13px/16px var(--sans);
 			color: var(--t3);
+			h3 {
+				margin: 0;
+				font: inherit;
+			}
+		}
+		.dw-recent-clear {
+			min-height: 44px;
+			padding: 0 8px;
+			font: inherit;
+			color: var(--t2);
+		}
+		.dw-result {
+			display: flex;
+			align-items: center;
+			&.top {
+				background-color: var(--row-cur);
+			}
+		}
+		.dw-recent-remove {
+			display: grid;
+			flex: none;
+			place-items: center;
+			width: 44px;
+			height: 44px;
+			margin-right: 12px;
+			color: var(--t2);
+			.ico {
+				width: 16px;
+				height: 16px;
+			}
 		}
 		.dw-hit {
 			position: relative;
 			display: flex;
 			align-items: center;
 			gap: 14px;
-			width: 100%;
+			flex: 1;
+			min-width: 0;
 			min-height: 52px;
 			padding: 6px 16px 6px 20px;
 			text-align: left;
-			&.top {
-				background-color: var(--row-cur);
-			}
 			mark {
 				color: var(--accent-ink);
 				background: none;

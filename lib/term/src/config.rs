@@ -86,6 +86,14 @@ pub struct Config {
 	/// a blob another screen received, gets its images back; `None` keeps
 	/// blobs in memory only. [`crate::prune_blob_cache`] bounds it.
 	pub blob_cache: Option<PathBuf>,
+	/// Whether the screen only notes the blobs its nodes name, for the
+	/// [`crate::Terminal::remote`] mirroring it to read from
+	/// [`Config::blob_cache`] once pumped or released: on its parser's thread,
+	/// when it parses in the background
+	/// ([`crate::Terminal::parse_in_background`]). For a mirror whose owner
+	/// restores the screen or splices chunks into it on a thread that must not
+	/// wait for the disk.
+	pub defer_blobs: bool,
 	/// Whether the screen keeps each blob it newly takes in (from a `b`
 	/// message, or from [`Config::blob_cache`] for a `blobs` query or a
 	/// node naming it) for
@@ -127,6 +135,7 @@ impl fmt::Debug for Config {
 			.field("term_program", &self.term_program)
 			.field("surface_budget", &self.surface_budget)
 			.field("blob_cache", &self.blob_cache)
+			.field("defer_blobs", &self.defer_blobs)
 			.field("relay_blobs", &self.relay_blobs)
 			.field("lenses", &self.lenses.is_some())
 			.field("fold_long_output", &self.fold_long_output)
@@ -183,6 +192,7 @@ impl Default for Config {
 			term_program: None,
 			surface_budget: SURFACE_BUDGET,
 			blob_cache: None,
+			defer_blobs: false,
 			relay_blobs: false,
 			lenses: None,
 			fold_long_output: false,

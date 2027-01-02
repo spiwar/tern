@@ -67,8 +67,13 @@ fn exceeded(what: &str, budget: Option<Duration>) -> String {
 	format!("UI {what} exceeded {}ms", budget.map_or(0, |b| b.as_millis()))
 }
 
+enum Driver {
+	Window,
+	Hosted,
+}
+
 impl Script {
-	/// Evaluate the restricted entry under its memory and execution budgets,
+	/// Evaluate a hosted replica's entry under its memory and execution budgets,
 	/// without capabilities.
 	pub fn new(source: impl Into<Source>) -> Result<Self, String> {
 		Self::with_caps(source, super::cap::Caps::default())
@@ -76,16 +81,19 @@ impl Script {
 
 	/// [`Self::new`] reaching exactly the capabilities granted in `caps`.
 	pub fn with_caps(source: impl Into<Source>, caps: super::cap::Caps) -> Result<Self, String> {
-		Self::load(&source.into(), caps).map_err(|e| e.to_string())
+		Self::load(&source.into(), caps, Driver::Hosted).map_err(|e| e.to_string())
 	}
 
-	fn load(source: &Source, caps: super::cap::Caps) -> mlua::Result<Self> {
+	fn load(source: &Source, caps: super::cap::Caps, driver: Driver) -> mlua::Result<Self> {
 		source.check()?;
 		let lua = Lua::new();
+		// Native compilation blocks the caller before any Luau interrupt can run.
+		#[cfg(feature = "luau-jit")]
+		lua.enable_jit(cfg!(hosts) && matches!(driver, Driver::Hosted));
+		#[cfg(not(feature = "luau-jit"))]
+		let _ = driver;
 		lua.set_memory_limit(MEMORY_LIMIT)?;
 		lua.sandbox(true)?;
-		#[cfg(all(feature = "luau-jit", hosts))]
-		lua.enable_jit(true);
 		let env = lua.create_table()?;
 		for k in [
 			"assert", "error", "pcall", "ipairs", "pairs", "next", "select", "tonumber", "tostring",
@@ -560,7 +568,8 @@ impl Instance {
 			let mut state = s.borrow_mut();
 			state.tear_down();
 			state.tree.surface(doc, Some(Surface::Script));
-			let script = Script::with_caps(&state.source, state.caps.clone())?;
+			let script = Script::load(&state.source, state.caps.clone(), Driver::Window)
+				.map_err(|e| e.to_string())?;
 			if let Some(wake) = &state.wake {
 				script.listen(wake.clone());
 			}
@@ -706,6 +715,44 @@ mod tests {
 	use stencil_ui::{Document, InputEvent};
 
 	use super::*;
+
+	#[cfg(all(feature = "luau-jit", hosts))]
+	#[test]
+	fn native_replicas_interpret_entry_and_required_module() {
+		// SAFETY: this query does not touch Lua state.
+		if unsafe { mlua::ffi::luau_codegen_supported() } == 0 {
+			return;
+		}
+
+		let mut source = Source::from(
+			r#"local module = require("module")
+			return {
+				mount = function(ui) ui.el("ready", "", "div") end,
+				inspect = function(probe) return probe(), module(probe) end,
+			}"#,
+		);
+		source
+			.modules
+			.insert("module".into(), "return function(probe) return probe() end".into());
+		let mut doc = Document::new();
+		let body = doc.body();
+		let instance = Instance::mount(source, &mut doc, body, Json::Null).unwrap();
+		let state = instance.state.borrow();
+		assert!(state.tree.node("ready").is_some());
+		let script = state.script.as_ref().unwrap();
+		let probe = script
+			.lua
+			.create_function(|lua, ()| {
+				let thread = lua.current_thread();
+				// SAFETY: frame 1 is the caller on this running Lua thread.
+				Ok(unsafe { mlua::ffi::lua_hascustomexecution(thread.state(), 1) != 0 })
+			})
+			.unwrap();
+		let inspect: Function = script.hooks.get("inspect").unwrap();
+		arm(&script.deadline, script.budget);
+		let native: (bool, bool) = inspect.call(probe).unwrap();
+		assert_eq!(native, (false, false), "replica entry or module ran as native code");
+	}
 
 	#[test]
 	fn model_publications_are_host_bound_and_do_not_grant_event_sends() {

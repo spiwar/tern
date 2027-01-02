@@ -1512,7 +1512,8 @@ pub fn tab_menu(app: &mut Tern, invoker: Option<NodeId>, tab: Option<u64>, x: f3
 		&& !super::phone::on(app)
 		&& let Some(space_color) = app.session.space_of(space).map(|s| s.color)
 	{
-		let session_items = vec![
+		#[cfg_attr(not(native), expect(unused_mut, reason = "only native windows run plugins"))]
+		let mut session_items = vec![
 			MenuItem::new(Command::RenameSession.label_in(app))
 				.lead(Command::RenameSession.icon())
 				.sub(keycaps(Command::RenameSession))
@@ -1527,6 +1528,8 @@ pub fn tab_menu(app: &mut Tern, invoker: Option<NodeId>, tab: Option<u64>, x: f3
 			MenuItem::separator(),
 			session_lock(app, space),
 		];
+		#[cfg(native)]
+		push_plugin_items(&mut session_items, app.plugins.session_items(&app.session, space));
 		items.insert(
 			lock_at,
 			MenuItem::submenu(stencil_i18n::tr!("phone.switch.session"), session_items)
@@ -1545,20 +1548,7 @@ pub fn tab_menu(app: &mut Tern, invoker: Option<NodeId>, tab: Option<u64>, x: f3
 	items.insert(id_at, copy);
 	// Outside `opening`: plugins get the pressed tab, not a focus change.
 	#[cfg(native)]
-	{
-		let extra = app.plugins.tab_items(&app.session, id, &picked);
-		if !extra.is_empty() {
-			items.push(MenuItem::separator());
-			items.extend(extra.into_iter().map(|(title, icon, action)| {
-				MenuItem::new(title)
-					.lead(icon)
-					.on_click(move |doc: &mut Document| {
-						let action = action.clone();
-						super::defer(doc, move |app| action.run(app));
-					})
-			}));
-		}
-	}
+	push_plugin_items(&mut items, app.plugins.tab_items(&app.session, id, &picked));
 	let menu = open(app, x, y, invoker, items);
 	at_pointer(app, menu, invoker);
 	draft(app, menu, id);
@@ -1619,6 +1609,23 @@ fn opening(mut row: MenuItem, id: u64) -> MenuItem {
 	row
 }
 
+/// Ends a menu with the plugins' items for it, under their own separator.
+#[cfg(native)]
+fn push_plugin_items(items: &mut Vec<MenuItem>, extra: Vec<crate::plugins::MenuEntry>) {
+	if extra.is_empty() {
+		return;
+	}
+	items.push(MenuItem::separator());
+	items.extend(extra.into_iter().map(|entry| {
+		MenuItem::new(entry.title)
+			.lead(entry.icon)
+			.on_click(move |doc: &mut Document| {
+				let action = entry.action.clone();
+				super::defer(doc, move |app| action.run(app));
+			})
+	}));
+}
+
 fn session_lock(app: &Tern, space: u64) -> MenuItem {
 	let label = if app.session.is_locked(space) {
 		stencil_i18n::tr!("core.menus.unlock_session")
@@ -1655,7 +1662,7 @@ fn alerts(app: &Tern, id: u64) -> MenuItem {
 
 /// The menu of session `space` (its vertical list head `head`, or the tab
 /// bar's session button): rename, color label, start folder, a new tab in it,
-/// a new session on its host, lock and close.
+/// a new session on its host, lock and close, then the plugins' items.
 pub fn session_menu(app: &mut Tern, space: u64, head: NodeId, x: f32, y: f32) {
 	let Some(color) = app.session.space_of(space).map(|s| s.color) else {
 		return;
@@ -1677,7 +1684,8 @@ pub fn session_menu(app: &mut Tern, space: u64, head: NodeId, x: f32, y: f32) {
 			});
 		})
 	};
-	let items = vec![
+	#[cfg_attr(not(native), expect(unused_mut, reason = "only native windows run plugins"))]
+	let mut items = vec![
 		row(Command::RenameSession).on_click(move |doc: &mut Document| {
 			super::defer(doc, move |app| rename_session(app, space, head));
 		}),
@@ -1697,6 +1705,8 @@ pub fn session_menu(app: &mut Tern, space: u64, head: NodeId, x: f32, y: f32) {
 			});
 		}),
 	];
+	#[cfg(native)]
+	push_plugin_items(&mut items, app.plugins.session_items(&app.session, space));
 	open_at(app, x, y, items);
 }
 
@@ -3242,6 +3252,58 @@ mod tests {
 			choose(&mut app, "Single");
 			assert_eq!(plugins::plugin_strings(&app, "heard"), ["3:1,3,4", "2:2"]);
 		}
+	}
+
+	/// A plugin's session item ends the session's own menu, and the Session
+	/// submenu that stands in for it in a horizontal strip's tab menus.
+	#[test]
+	#[cfg(native)]
+	fn plugin_session_items_end_the_session_menu_and_submenu() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let mut app = Tern::new(Session::new(Settings::default(), dir.path().into(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let head = app.ui.create(Tag::Button);
+		app.ui.append(app.ui.body(), head);
+		let first = app.session.space;
+		app.session.rename_space(first, "first".into());
+		crate::plugins::load_entry(
+			&mut app,
+			dir.path(),
+			"probe",
+			r#"
+			local tern = require("tern")
+			heard = {}
+			tern.chrome.session_item({
+				id = "say",
+				title = function(info) return "Say " .. info.session.name end,
+				run = function(info) table.insert(heard, info.session.name) end,
+			})
+			"#,
+		);
+		app.render();
+
+		super::tab_menu(&mut app, None, None, 100.0, 40.0);
+		app.drain_deferred();
+		let rows = app.ui.query_all(".pop .mi").expect("menu rows");
+		let said = rows
+			.into_iter()
+			.filter(|&n| app.ui.text_content(n) == "Say first")
+			.collect::<Vec<_>>();
+		assert_eq!(said.len(), 1, "only in the Session submenu");
+		assert!(app.ui.click(said[0]));
+		app.drain_deferred();
+
+		let second = app.session.new_space(Some(String::from("second")));
+		app.render();
+		super::session_menu(&mut app, first, head, 100.0, 100.0);
+		app.drain_deferred();
+		let rows = app.ui.children(app.menus.root().expect("open menu"));
+		let last = *rows.last().expect("plugin item");
+		assert_eq!(app.ui.text_content(last), "Say first");
+		assert!(app.ui.click(last));
+		app.drain_deferred();
+		assert_eq!(crate::plugins::plugin_strings(&app, "heard"), ["first", "first"]);
+		assert_eq!(app.session.space, second, "choosing it does not switch sessions");
 	}
 
 	#[test]

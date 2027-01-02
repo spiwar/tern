@@ -1250,6 +1250,105 @@ fn a_peek_renders_the_inspected_image_on_its_own_host() {
 	}
 }
 
+/// A Mach-O executable padded to `len` bytes, last changed at 1e9 s.
+fn write_macho(path: &Path, len: u64) {
+	let words: [u32; 8] = [0xfeed_facf, 0x0100_000c, 0, 2, 0, 0, 0, 0];
+	let header: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+	std::fs::write(path, header).expect("executable");
+	let file = std::fs::File::options()
+		.write(true)
+		.open(path)
+		.expect("executable");
+	file.set_len(len).expect("sparse padding");
+	file
+		.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+		.expect("set mtime");
+}
+
+/// The values on the one metadata card the window shows.
+fn card_values(app: &Tern) -> Vec<String> {
+	app.ui
+		.query_all(".ed-meta-dl dd")
+		.expect("selector")
+		.iter()
+		.map(|&dd| app.ui.text_content(dd))
+		.collect()
+}
+
+#[test]
+fn a_peeked_executable_shows_its_facts_whatever_its_size_and_host() {
+	use stencil_ui::gfx::Rect;
+
+	use crate::view::quicklook;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	let remote = 7;
+	app.files.client.in_process(remote, &hub);
+	let large = stencil_code::limits::FULL + 1;
+	for (host, name, len) in [(LOCAL, "19.9.1", large), (remote, "19.9.2", 4096)] {
+		let path = dir.path().join(name);
+		write_macho(&path, len);
+		assert!(quicklook::open_row(
+			&mut app,
+			&FileRef { host, path },
+			Rect::new(20.0, 120.0, 200.0, 22.0),
+			Rect::new(0.0, 0.0, 240.0, 800.0),
+			false,
+		));
+		let size = stencil_editor::human_size(len);
+		let want = ["Mach-O Executable", size.as_str(), "2001-09-09 01:46", "arm64"];
+		let deadline = Instant::now() + Duration::from_secs(10);
+		loop {
+			poll(&mut app);
+			quicklook::tick(&mut app, true);
+			let values = card_values(&app);
+			if values.iter().take(want.len()).eq(want) {
+				break;
+			}
+			assert!(Instant::now() < deadline, "{name} shows {values:?}");
+			thread::sleep(Duration::from_millis(5));
+		}
+	}
+}
+
+#[test]
+fn the_explorer_inspector_shows_a_large_executables_facts() {
+	use crate::view::explorer;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let versions = dir.path().join("versions");
+	std::fs::create_dir(&versions).expect("fixture directory");
+	let path = versions.join("19.9.1");
+	let large = stencil_code::limits::FULL + 1;
+	write_macho(&path, large);
+
+	let id = app.session.open_explorer(Some(versions), Where::Beside);
+	app.session
+		.update_explorer(id, |block| block.preview_open = true);
+	app.render();
+	app.stage
+		.registered_mut::<crate::view::explorer::ExplorerView>(id)
+		.expect("Files pane")
+		.pending_select = Some(path);
+	let size = stencil_editor::human_size(large);
+	let want = ["Mach-O Executable", size.as_str(), "2001-09-09 01:46", "arm64"];
+	let deadline = Instant::now() + Duration::from_secs(10);
+	loop {
+		poll(&mut app);
+		explorer::poll(&mut app);
+		explorer::sync(&mut app, id);
+		let values = card_values(&app);
+		if values.iter().take(want.len()).eq(want) {
+			break;
+		}
+		assert!(Instant::now() < deadline, "the inspector shows {values:?}");
+		thread::sleep(Duration::from_millis(5));
+	}
+}
+
 #[test]
 fn a_utf16_peek_shows_decoded_text_instead_of_hex() {
 	use stencil_ui::gfx::Rect;

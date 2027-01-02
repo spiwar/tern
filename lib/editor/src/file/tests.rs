@@ -60,6 +60,55 @@ fn focusing_locked_markdown_does_not_begin_editing() {
 }
 
 #[test]
+fn metadata_values_wrap_inside_the_preview_card() {
+	use stencil_ui::{
+		TextPos,
+		css::{Keyword as K, Property as P},
+	};
+
+	let mut ui = UiDocument::new();
+	stencil_kit::install(&mut ui, &[&stencil_theme_geist::GEIST]);
+	stencil_kit::add_sheets(&mut ui, crate::SHEETS);
+	ui.set_viewport(390.0, 844.0, 1.0);
+	let body = ui.body();
+	ui.style(body)
+		.set(P::Display, K::Flex)
+		.set(P::Height, 844.0);
+	let source = Rc::new(std::cell::RefCell::new(None));
+	let file = FileHandle::mount(&mut ui, body, Kind::Unsupported, Mode::Card, false, source);
+	let path = "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation";
+	file
+		.with_view(&mut ui, |ui, view| {
+			view.facts.sheet = Some(crate::facts::FactSheet {
+				rows: vec![crate::facts::FactRow {
+					label: "Linked libraries".into(),
+					value: path.into(),
+				}],
+				..Default::default()
+			});
+			view.status(
+				ui,
+				&Status { path: "sample".into(), load: Load::Ready, ..Default::default() },
+				0.0,
+			);
+		})
+		.expect("mounted file");
+
+	ui.update(0.0);
+	ui.update(500.0);
+	let card = ui.query_all(".ed-card .ed-meta").unwrap()[0];
+	let values = ui.query_all(".ed-meta-dl dd").unwrap();
+	let value = *values.last().expect("library path");
+	let text = ui.children(value)[0];
+	let bounds = ui.rect(card).raw();
+	let lines = ui.text_rects(TextPos::new(&ui, text, 0), TextPos::new(&ui, text, path.len()));
+	assert!(lines.len() > 1, "{lines:?}");
+	for line in lines {
+		assert!(line.x >= bounds.x && line.right() <= bounds.right(), "{line:?} outside {bounds:?}");
+	}
+}
+
+#[test]
 fn data_kinds_offer_their_views() {
 	// The structured view leads; Source stays one click away; hex steps
 	// the control aside.

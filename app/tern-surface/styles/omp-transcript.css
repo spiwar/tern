@@ -713,7 +713,8 @@
    pointer that strays off the block on its way down still gets there. Hidden, the line (the
    gap it covers, its top padding meeting the block) still takes the pointer, and a pointer on
    it hovers the block again; what's in it takes the pointer only while its block is hovered
-   or it holds focus, so no button spills over what follows unseen */
+   or it holds focus, or the line shows by a tap or the Message times setting, so no button
+   spills over what follows unseen */
 @scope (.sf-region) {
 	[data-role='omp.assistant'] {
 		position: relative;
@@ -779,13 +780,26 @@
 		opacity: 1;
 		transition: opacity 0.18s var(--out);
 	}
+	/* shown without a pointer on it (times.rs): a finger tapped the message, it is the last one
+	   (`.sf-told`) or every one shows (`.sf-times`) */
+	.sf-told > [data-role='omp.turn.usage'],
+	.sf-told [data-role='omp.user.tools'],
+	:scope.sf-times [data-role='omp.turn.usage'],
+	:scope.sf-times [data-role='omp.user.tools'] {
+		opacity: 1;
+		transition: opacity 0.18s var(--out);
+	}
 	/* each footer by its own role, not through :is(): what a focus change re-matches is keyed by
 	   the attributes its compound names itself, and :is() alone names none, so every element
 	   focus moves through (the window's root included) would test all its children */
 	[data-role='omp.assistant']:hover > [data-role='omp.turn.usage'] > *,
 	.sf-card[data-role='omp.user']:hover [data-role='omp.user.tools'] > *,
 	[data-role='omp.turn.usage']:focus-within > *,
-	[data-role='omp.user.tools']:focus-within > * {
+	[data-role='omp.user.tools']:focus-within > *,
+	.sf-told > [data-role='omp.turn.usage'] > *,
+	.sf-told [data-role='omp.user.tools'] > *,
+	:scope.sf-times [data-role='omp.turn.usage'] > *,
+	:scope.sf-times [data-role='omp.user.tools'] > * {
 		pointer-events: auto;
 	}
 	/* omp's usage line for a request (`18:02 · Δ 6.2s · in 18K · out 640 · ttft 0.9s · 52.1 tok/s`):
@@ -2541,6 +2555,48 @@
 			min-width: 0;
 			font: 13px/20px var(--sans);
 		}
+	}
+
+	/* Swipe cards off: the same open question, media and actions in the ordinary ask layout. */
+	.sf-col[data-role='omp.ask.deck'] > .sf-col[data-role='omp.ask.open'] {
+		margin-bottom: 0;
+		> [data-role='omp.ask.deck.media'] {
+			order: 1;
+			.sf-md .md .mfig:is([data-m], .sfig):not(.source, :has(> .failed)) {
+				justify-self: start;
+				margin: 0;
+				> .mfig-body {
+					padding: 0;
+					background: none;
+					box-shadow: none;
+				}
+			}
+		}
+	}
+	.sf-col[data-role='omp.ask.deck.done'] {
+		align-items: start;
+	}
+	.sf-row[data-role='omp.ask.deck.buttons'] {
+		gap: 6px;
+		flex-wrap: wrap;
+		> .sf-button[data-role='omp.btn'] {
+			max-width: 100%;
+			height: auto;
+			min-height: 28px;
+			padding-block: 6px;
+			> .sf-btn-label {
+				white-space: normal;
+				overflow-wrap: anywhere;
+			}
+		}
+	}
+
+	.sf-col[data-role='omp.ask.card.body']:has(
+			> [data-role='omp.ask.deck'] > [data-role='omp.ask.deck.done']
+		)
+		> [data-role='omp.ask.deck.buttons']
+		> .sf-button.disabled {
+		display: none;
 	}
 
 	/* ---------- the swipe deck: a yes/no question per card (omp's `<booldeck>` in the ask card), one

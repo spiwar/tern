@@ -34,8 +34,9 @@
 //! for [`Screen::restore_history`] to bring its row. Lens blocks ride along
 //! the same way (`o` with `mode:"block"`); one still running reopens its lens
 //! and captures on (`screen/lens.rs`). Their blobs do not: the replayed
-//! frames read them back from [`Config::blob_cache`], and a mirror asks its
-//! host for the rest ([`Screen::take_missing_blobs`]).
+//! frames read them back from [`Config::blob_cache`] (a mirror's terminal
+//! does it later with [`Config::defer_blobs`]), and a mirror asks its host
+//! for the rest ([`Screen::take_missing_blobs`]).
 //!
 //! A store keeping snapshots one after another takes a scrollback apart
 //! ([`split_history`]): each cold page keeps its bytes from one snapshot to

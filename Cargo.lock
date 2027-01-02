@@ -7898,6 +7898,7 @@ dependencies = [
  "stencil-i18n",
  "stencil-image",
  "stencil-math",
+ "stencil-os",
  "stencil-svg",
  "stencil-thread",
  "stencil-xml",
@@ -10022,6 +10023,7 @@ dependencies = [
  "jiff",
  "onig",
  "parking_lot",
+ "prost",
  "regex",
  "rusqlite",
  "serde",
@@ -10293,7 +10295,7 @@ dependencies = [
 
 [[package]]
 name = "tern-sdk"
-version = "1.0.8"
+version = "1.1.0"
 dependencies = [
  "base64 0.23.1",
  "libc",

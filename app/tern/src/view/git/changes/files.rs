@@ -24,7 +24,7 @@
 //! every row and Esc drops the picks. A picked row's actions (its buttons
 //! and check, S / U / ⌦ / Space / V, its menu) act on every picked file.
 
-use std::{borrow::Cow, collections::BTreeMap, rc::Rc};
+use std::{borrow::Cow, collections::BTreeMap, path::Path, rc::Rc};
 
 use stencil_diff::patch::Diffstat;
 use stencil_git::{
@@ -1827,6 +1827,11 @@ fn patch_row(doc: &mut Document, data: &SlotData, row: NodeId, at: usize) {
 	match &data.items[at] {
 		Item::Folder { path, label, closed, count, depth, .. } => {
 			let expanded = phone.then_some(if *closed { "false" } else { "true" });
+			// A compacted chain wears its last folder's icon.
+			let icon = Icon::from(stencil_icons::Icon::for_entry(
+				fmt::split_path(path).1,
+				stencil_icons::Entry::Folder { open: !*closed },
+			));
 			ui!(patch doc, row =>
 				<div class="ki-row ki-folder" class:kp-row={phone} class:kp-one={phone}
 					class:tp-press={phone} class:closed={*closed} class:focus={focus}
@@ -1841,7 +1846,7 @@ fn patch_row(doc: &mut Document, data: &SlotData, row: NodeId, at: usize) {
 						}
 					}}>
 					<i:chev class="fchev"/>
-					<i:folder class="fic"/>
+					<i:{icon} class="fic"/>
 					<span class="ki-name">{label.as_str()}</span>
 					<span class="ki-count">
 						if phone {
@@ -1861,6 +1866,7 @@ fn patch_row(doc: &mut Document, data: &SlotData, row: NodeId, at: usize) {
 		Item::File { entry, depth } => {
 			let e = &data.entries[*entry];
 			let (dir, name) = fmt::split_path(&e.path);
+			let icon = Icon::from(stencil_icons::Icon::for_path(Path::new(name)));
 			let change = e.change;
 			let conflict = change == Some(Change::Conflicted);
 			let active = marks.active.as_deref() == Some(e.path.as_str());
@@ -1919,6 +1925,7 @@ fn patch_row(doc: &mut Document, data: &SlotData, row: NodeId, at: usize) {
 							on:click={|doc, ev| row_button(doc, ev, RowAction::ToggleCheck)}><i:check/></button>
 					}
 					<span class={st_class} title={change.map(Change::label)}>{change.map_or("", Change::marker)}</span>
+					<i:{icon} class="fic"/>
 					if phone {
 						<span class="kp-txt">
 							<span class="kp-l1">

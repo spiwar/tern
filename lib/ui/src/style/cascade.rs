@@ -487,7 +487,7 @@ fn each_declaration<'a, const CUSTOM_ONLY: bool>(
 		if CUSTOM_ONLY && !m.rule.has_custom() {
 			continue;
 		}
-		let confined = m.rule.confined;
+		let confined = m.rule.confined();
 		m.rule
 			.declarations()
 			.iter()
@@ -531,7 +531,7 @@ fn each_declaration<'a, const CUSTOM_ONLY: bool>(
 			if CUSTOM_ONLY && !m.rule.has_custom() {
 				continue;
 			}
-			let confined = m.rule.confined;
+			let confined = m.rule.confined();
 			m.rule
 				.declarations()
 				.iter()

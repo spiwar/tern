@@ -19,7 +19,7 @@ use stencil_math::Size;
 use stencil_term::{Config, Screen};
 use stencil_ui::{Document, InputEvent, Modifiers, NodeId, Pointer, Tag, color::Rgba8, gfx};
 use tern_surface::{
-	Chat, ChatWidth, Env, Hosts, Intro, Output, Place, Tags, View, view::TAB_WIDTH,
+	Chat, ChatWidth, Env, Hosts, Intro, MessageTimes, Output, Place, Tags, View, view::TAB_WIDTH,
 };
 
 /// Page width in CSS px.
@@ -116,6 +116,7 @@ fn main() {
 				sized_headings: false,
 				theme_markdown: false,
 				split_diffs: false,
+				plain_ask: false,
 				tab_width: TAB_WIDTH,
 				fold_work: false,
 				fold_finished: false,
@@ -133,6 +134,7 @@ fn main() {
 				dir: "",
 				tags: Tags::default(),
 				chat_width: ChatWidth::Standard,
+				times: MessageTimes::default(),
 				intro: Intro::default(),
 				settings_window: false,
 				native_editing: true,

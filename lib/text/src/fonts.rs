@@ -1526,15 +1526,13 @@ impl FontSystem {
 		revision
 	}
 
-	/// Has a worker read the installed fonts when a character's fallback
-	/// needs ones nothing has read yet: that opens every installed font for
-	/// a character none maps, which can take seconds on a cold disk. The
-	/// character draws with the best face known meanwhile (`.notdef` with
-	/// none); once the worker is done, [`Self::cascade_generation`] moves and
-	/// `wake` wakes, for the owner to lay out again. A window's UI thread
-	/// wants this. Registries whose text is laid out once (a worker's, a
-	/// headless session's) leave it off and wait for the fonts. A later call
-	/// replaces the wake.
+	/// Has a worker find and read installed fallback faces. Searching for
+	/// coverage and reading a selected font can both block on a cold disk.
+	/// Text draws with the best face known meanwhile (`.notdef` with none).
+	/// Once an answer is ready, [`Self::cascade_generation`] moves and `wake`
+	/// wakes the owner to lay out again. One-shot registries, such as a
+	/// headless session's, leave this off and wait for the fonts. A later
+	/// call replaces the wake.
 	#[cfg(portable)]
 	pub fn defer_fallback(&mut self, wake: Wake) {
 		self.installed.defer(wake);

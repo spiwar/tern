@@ -1,0 +1,14 @@
+# The hello fixture's session item ends the menu of a background session's heading, its title naming that session.
+# Choosing it greets the session without switching to it.
+ready
+plugins fixtures
+session rename "website"
+session new "api"
+ready
+tabs vertical
+click ".tn-vt .g-sp .nav-head" right
+wait 300
+shot plugin-session-menu
+click ".pop:not(.closing) .mi:last-child"
+wait 300
+shot plugin-session-menu-greeting

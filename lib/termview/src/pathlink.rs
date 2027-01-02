@@ -22,7 +22,7 @@
 //! a position and an extension. There a mention's `@` (`@src/a.rs`, as
 //! prompts name files to an agent) is not part of the path.
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use stencil_term::Screen;
 
@@ -147,7 +147,7 @@ impl Found {
 	/// spaces. Use [`Self::span`] for the original text.
 	pub fn path_chars<'a>(&self, text: &'a [char]) -> impl Iterator<Item = char> + 'a {
 		let path = &text[self.path.clone()];
-		let escaped = shell_spaces(path);
+		let escaped = path.contains(&'\\') && shell_spaces(path.iter().copied());
 		path.iter().copied().filter(move |&c| !escaped || c != '\\')
 	}
 }
@@ -302,10 +302,23 @@ fn escaped_end(text: &[char], start: usize, first: usize) -> usize {
 	while end < limit && text[end - 1..=end] == ['\\', ' '] {
 		end = token_end(&text[..limit], end + 1);
 	}
-	if end > first && (end < limit || end == text.len()) && shell_spaces(&text[start..end]) {
+	if end > first
+		&& (end < limit || end == text.len())
+		&& shell_spaces(text[start..end].iter().copied())
+	{
 		end
 	} else {
 		first
+	}
+}
+
+/// Decodes a copied POSIX path with shell-escaped spaces. Leaves literal
+/// paths, including Windows drive and share paths, as written.
+pub fn unescape_path(path: &str) -> Cow<'_, str> {
+	if path.contains(r"\ ") && shell_spaces(path.chars()) {
+		Cow::Owned(path.replace(r"\ ", " "))
+	} else {
+		Cow::Borrowed(path)
 	}
 }
 
@@ -313,16 +326,19 @@ fn escaped_end(text: &[char], start: usize, first: usize) -> usize {
 /// A forward slash distinguishes it from a Windows relative path; drive
 /// and UNC paths can themselves mix both kinds of separator. A leading
 /// backslash is a line continuation or a Windows root, not an escaped name.
-fn shell_spaces(path: &[char]) -> bool {
-	if !path.contains(&'\\')
-		|| matches!(path, ['/', '/', ..] | ['\\', ..])
-		|| matches!(path, [drive, ':', ..] | ['/', drive, ':', ..] if drive.is_ascii_alphabetic())
-	{
-		return false;
+fn shell_spaces(mut chars: impl Iterator<Item = char> + Clone) -> bool {
+	let mut prefix = chars.clone();
+	match (prefix.next(), prefix.next(), prefix.next()) {
+		(Some('/'), Some('/'), _) | (Some('\\'), ..) => return false,
+		(Some(drive), Some(':'), _) | (Some('/'), Some(drive), Some(':'))
+			if drive.is_ascii_alphabetic() =>
+		{
+			return false;
+		},
+		_ => {},
 	}
 	let mut slash = false;
 	let mut escaped = false;
-	let mut chars = path.iter().copied();
 	while let Some(c) = chars.next() {
 		match c {
 			'/' => slash = true,
@@ -406,7 +422,7 @@ pub fn whole(text: &[char]) -> Option<Found> {
 /// or a command (`bun run src/main.rs`) would read as a path, and cannot
 /// contain separate path references (a quoted diagnostic, a code-span list).
 fn bounded_path(path: &[char]) -> bool {
-	if !path.contains(&' ') || shell_spaces(path) {
+	if !path.contains(&' ') || shell_spaces(path.iter().copied()) {
 		return true;
 	}
 	if !explicit_start(path) {

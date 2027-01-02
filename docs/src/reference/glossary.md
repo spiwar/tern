@@ -6,7 +6,7 @@ term means in the plugin SDK and links to where it is covered in depth.
 | Term | Meaning | See |
 | --- | --- | --- |
 | Action | A name the keymap can run: a built-in command id (`new_tab`), a keymap-only action (`palette`, `goto_tab:3`), a view chord (`editor.toggle_comment`), or a plugin action (`plugin.<plugin>.<id>`). `tern.bind` binds chords to actions; status segments run one on click | [Built-in Actions](actions.md) |
-| `available` | An optional predicate called when the palette lists commands or a tab menu opens; a falsy result hides the row. 4 ms budget | [Commands](api-window.md#terncommand), [Tab menu items](api-window.md#ternchrometab_item) |
+| `available` | An optional predicate called when the palette lists commands or a tab or session menu opens; a falsy result hides the row. 4 ms budget | [Commands](api-window.md#terncommand), [Tab](api-window.md#ternchrometab_item) and [session menu items](api-window.md#ternchromesession_item) |
 | Block | A pane whose program is Lua: a block type defined by a plugin's host half and started by the palette, "Open with", a route decision, `cx:new_block` or a workspace. It lives in the daemon's pane table like a shell and draws through the surface protocol | [Blocks](../guides/blocks.md), [Host API](api-host.md#ternblockdefine) |
 | Block cx | The `cx` every block handler receives: effects plus `pane`, `cwd`, `cols`, `rows`, `render`, `save`, `exit`, `frame`, `blob` | [Host API](api-host.md#block-cx) |
 | Block type | A `[[blocks]]` declaration plus its `tern.block.define` implementation | [Manifest Reference](manifest.md#blocks) |

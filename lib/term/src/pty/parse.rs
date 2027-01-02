@@ -132,6 +132,14 @@ impl ParseTarget<'_> {
 			},
 		}
 	}
+
+	fn read_blobs(&self, screen: &mut Screen, ids: Vec<String>) {
+		match self {
+			Self::Owner(_) => screen.read_blobs(ids),
+			#[cfg(native)]
+			Self::Worker => screen.defer_surface_work(|screen| screen.read_blobs(ids)),
+		}
+	}
 }
 
 impl Parsed {
@@ -145,16 +153,14 @@ impl Parsed {
 		}
 	}
 
-	/// Whether output taken from the inbox waits to be parsed or applied.
+	/// Whether output taken from the inbox waits to be parsed or applied, or
+	/// blobs the screen names wait for a pump to have them looked up.
 	const fn backlogged(&self) -> bool {
 		#[cfg(native)]
-		{
-			!self.backlog.is_empty() || self.deferred_in_flight
-		}
+		let in_flight = self.deferred_in_flight;
 		#[cfg(not(native))]
-		{
-			!self.backlog.is_empty()
-		}
+		let in_flight = false;
+		!self.backlog.is_empty() || in_flight || self.screen.has_unread_blobs()
 	}
 
 	/// Takes the next batch without copying or holding the inbox lock while
@@ -223,6 +229,10 @@ impl Parsed {
 					},
 					Some(Output::Image(image)) => {
 						self.screen.queue_relayed_image(image);
+					},
+					Some(Output::Unread(ids)) => {
+						target.read_blobs(&mut self.screen, ids);
+						changed = true;
 					},
 					_ => unreachable!("byte chunks are handled above"),
 				},
@@ -449,6 +459,10 @@ impl Lease {
 				phase != IDLE
 			};
 			return self.deferred
+				|| self
+					.held
+					.get()
+					.is_some_and(|state| state.screen.has_unread_blobs())
 				|| parsing
 				|| job.fresh.load(Ordering::Acquire)
 				|| job.inbox.pending();
@@ -508,6 +522,21 @@ impl Lease {
 		changed
 	}
 
+	/// Refreshes a command lens's view when it is due ([`Screen::lens_fed`]);
+	/// whether its block changed. A background job views a long output
+	/// instead, once the owner's turn ends.
+	pub(super) fn lens_fed(&mut self) -> bool {
+		#[cfg(native)]
+		if let Some(job) = &self.job
+			&& job.phase.load(Ordering::Acquire) != ON_OWNER
+			&& self.screen().lens_read_due()
+		{
+			job.kick();
+			return false;
+		}
+		self.screen_mut().lens_fed()
+	}
+
 	/// Collects the scrollback pages packed since they were sealed
 	/// ([`Screen::poll_history`]). Those still packing wake the owner of a
 	/// background job; any other owner finds them at its next pump.
@@ -545,6 +574,11 @@ impl Lease {
 			&& job.phase.load(Ordering::Acquire) != ON_OWNER
 		{
 			if let Some(mut state) = self.held.take() {
+				// Blobs the owner's changes named: the job looks them up.
+				let unread = state.screen.take_unread_blobs();
+				if !unread.is_empty() {
+					job.inbox.enqueue(Output::Unread(unread));
+				}
 				job.publish(&mut state);
 				if job.summary_changed.load(Ordering::Relaxed) {
 					self.known.clone_from(&state.published);
@@ -848,8 +882,8 @@ impl Job {
 	}
 
 	/// Parses one bounded slice, releasing the screen for large frame
-	/// preparation and cache reads, and checking for teardown before applying
-	/// their results on the next slice.
+	/// preparation, cache reads and command lenses, and checking for teardown
+	/// before applying their results on the next slice.
 	fn slice(&self, pending: &mut Option<PendingPrepared>) {
 		let state = if self.waits.load(Ordering::Acquire) {
 			None
@@ -863,17 +897,19 @@ impl Job {
 		state.advance_surface_clock();
 		let mut stale = None;
 		let (parsed, consumed) = if let Some(ready) = pending.take() {
-			if state.screen.surface_generation() == ready.generation {
-				state.screen.apply_prepared_surface(ready.surface);
-			} else {
-				stale = Some(ready.surface);
-			}
+			stale = state
+				.screen
+				.apply_prepared_surface(ready.surface, ready.generation);
 			(true, ready.credit)
 		} else {
 			state.take(&self.inbox);
 			let deadline = Instant::now() + JOB_SLICE;
 			let stop = || self.waits.load(Ordering::Relaxed) || Instant::now() >= deadline;
-			state.parse(JOB_CHUNK, stop, ParseTarget::Worker)
+			let (parsed, consumed) = state.parse(JOB_CHUNK, stop, ParseTarget::Worker);
+			// Output that paused leaves a view due that no feed brings.
+			let viewed = !state.screen.has_deferred_surface()
+				&& state.screen.defer_surface_work(Screen::lens_fed);
+			(parsed || viewed, consumed)
 		};
 		if parsed {
 			// Set under the lock, so the owner's pump finds it in the screen.
@@ -989,7 +1025,7 @@ mod tests {
 
 	use super::{IDLE, Lease, ParseTarget, Worker};
 	use crate::{
-		Config, Event, Screen,
+		Config, Event, Invocation, Lens, LensValue, Lenses, OutputLine, Screen, SurfaceEnv,
 		pty::{Inbox, Silent, SurfaceClock, Terminal},
 	};
 
@@ -1853,5 +1889,217 @@ mod tests {
 		let doc = kept.surfaces().iter().next().expect("the kept app").doc();
 		doc.check();
 		assert_eq!(doc.text(), "seen\n");
+	}
+
+	/// Reads `slow`, taking as long over a finished command (`ends`) or over a
+	/// view while it runs as the test holds `gate`.
+	struct SlowLens {
+		ends:    bool,
+		ended:   bool,
+		lines:   usize,
+		tail:    usize,
+		reading: flume::Sender<()>,
+		gate:    flume::Receiver<()>,
+	}
+
+	impl Lens for SlowLens {
+		fn id(&self) -> &'static str {
+			"test.slow"
+		}
+
+		fn live(&self) -> bool {
+			!self.ends
+		}
+
+		fn line(&mut self, _line: &OutputLine) {
+			self.lines += 1;
+		}
+
+		fn tail(&mut self, lines: Vec<OutputLine>) {
+			self.tail = lines.len();
+		}
+
+		fn finish(&mut self, _status: i32) {
+			self.ended = true;
+			self.tail = 0;
+		}
+
+		fn view(&mut self) -> Option<LensValue> {
+			if self.ends == self.ended {
+				let _ = self.reading.send(());
+				let _ = self.gate.recv_timeout(Duration::from_secs(20));
+			}
+			let text = format!("{} lines", self.lines + self.tail);
+			Some(serde_json::json!({"k": "text", "p": {"text": text}}))
+		}
+	}
+
+	struct SlowLenses {
+		ends:    bool,
+		reading: flume::Sender<()>,
+		gate:    flume::Receiver<()>,
+	}
+
+	impl Lenses for SlowLenses {
+		fn open(&self, run: &Invocation<'_>) -> Option<Box<dyn Lens>> {
+			(run.line == "slow").then(|| {
+				Box::new(SlowLens {
+					ends:    self.ends,
+					ended:   false,
+					lines:   0,
+					tail:    0,
+					reading: self.reading.clone(),
+					gate:    self.gate.clone(),
+				}) as Box<dyn Lens>
+			})
+		}
+	}
+
+	/// A background-parsed terminal running `slow`, whose lens says on the
+	/// first channel that it reads and goes on at a word on the second.
+	fn slow_terminal(
+		ends: bool,
+	) -> (Terminal, Inbox, flume::Receiver<()>, flume::Sender<()>, flume::Receiver<u64>) {
+		let (reading, reads) = flume::unbounded();
+		let (go, gate) = flume::unbounded();
+		let mut screen = Screen::with_config(80, 24, Config {
+			lenses: Some(Arc::new(SlowLenses { ends, reading, gate })),
+			..Config::default()
+		});
+		screen.set_surface_env(SurfaceEnv { lenses: true, ..SurfaceEnv::default() });
+		let (sent, credits) = flume::unbounded();
+		let inbox = Inbox::with_on_consumed(move |bytes, _| {
+			if bytes > 0 {
+				let _ = sent.send(bytes);
+			}
+		});
+		let mut term = Terminal::remote(screen, Silent, &inbox);
+		term.parse_in_background(Wake::Noop);
+		(term, inbox, reads, go, credits)
+	}
+
+	/// The text of the lens's view, once it shows.
+	fn lens_text(term: &Terminal) -> Option<String> {
+		let surface = term.screen().surfaces().iter().next()?;
+		surface.doc().node_text("native.0").map(str::to_owned)
+	}
+
+	/// Whether a row of the grid shows `text`.
+	fn shows(term: &Terminal, text: &str) -> bool {
+		let screen = term.screen();
+		(0..screen.rows()).any(|row| screen.runs(row).iter().any(|run| run.text.contains(text)))
+	}
+
+	/// Runs `turn` on the terminal's owner thread; `None` when it still waits
+	/// for the screen after two seconds, with the lens let go on then.
+	fn owner_turn<T: Send + 'static>(
+		mut term: Terminal,
+		go: &flume::Sender<()>,
+		turn: impl FnOnce(&mut Terminal) -> T + Send + 'static,
+	) -> (Terminal, Option<T>) {
+		let (done, turned) = flume::bounded(1);
+		let owner = Builder::new("test-screen-owner", Qos::User)
+			.spawn(move || {
+				let _ = done.send(turn(&mut term));
+				term.release();
+				term
+			})
+			.unwrap();
+		let out = turned.recv_timeout(Duration::from_secs(2)).ok();
+		if out.is_none() {
+			let _ = go.send(());
+		}
+		(owner.join().unwrap(), out)
+	}
+
+	/// A lens may take seconds over a long output once its command ends. The
+	/// owner reads the screen meanwhile, and what follows the command's end
+	/// waits for it.
+	#[test]
+	fn owner_can_read_the_screen_while_a_lens_reads_a_finished_command() {
+		let (term, inbox, reads, go, credits) = slow_terminal(true);
+		let output = numbered(4_000);
+		let bytes = format!("\x1b]133;C;cmdline=slow\x07{output}\x1b]133;D;3\x07\x1b]133;A\x07after");
+		inbox.push_output(Bytes::from(bytes), 7);
+		let timeout = Duration::from_secs(10);
+		reads.recv_timeout(timeout).expect("the lens reads");
+
+		let (term, seen) = owner_turn(term, &go, |term| {
+			term.pump();
+			let ended = term
+				.events()
+				.iter()
+				.any(|event| matches!(event, Event::CommandFinished { .. }));
+			(ended, lens_text(term), shows(term, "after"))
+		});
+		assert_eq!(seen, Some((false, None, false)), "the screen as the command still runs");
+		assert!(credits.try_recv().is_err(), "output not on the screen yet returns no credit");
+
+		go.send(()).unwrap();
+		assert_eq!(credits.recv_timeout(timeout), Ok(7));
+		let mut term = term;
+		term.pump();
+		let ends: Vec<_> = term
+			.events()
+			.into_iter()
+			.filter(|event| matches!(event, Event::CommandFinished { .. }))
+			.collect();
+		assert!(matches!(ends[..], [Event::CommandFinished { exit_status: 3 }]), "{ends:?}");
+		assert_eq!(lens_text(&term).as_deref(), Some("4000 lines"));
+		assert!(shows(&term, "after"));
+	}
+
+	/// A running command's view that comes due while its output pauses is the
+	/// worker's to build too: the owner's pump only asks for it.
+	#[test]
+	fn owner_never_waits_for_a_running_commands_view() {
+		let (mut term, inbox, reads, go, credits) = slow_terminal(false);
+		term.set_surface_clock(SurfaceClock::Fixed(0));
+		term.release();
+		let timeout = Duration::from_secs(10);
+		let output = numbered(4_000);
+		inbox.push_output(Bytes::from(format!("\x1b]133;C;cmdline=slow\x07{output}")), 1);
+		reads.recv_timeout(timeout).expect("the first view");
+		go.send(()).unwrap();
+		assert_eq!(credits.recv_timeout(timeout), Ok(1));
+		// Within the tick: this output waits for the next view.
+		inbox.push_output(Bytes::from_static(b"one more\r\n"), 2);
+		assert_eq!(credits.recv_timeout(timeout), Ok(2));
+		assert!(reads.is_empty());
+
+		let (term, pumped) = owner_turn(term, &go, |term| {
+			term.set_surface_clock(SurfaceClock::Fixed(1_000));
+			term.pump();
+		});
+		assert_eq!(pumped, Some(()), "the pump leaves the view to the worker");
+		reads.recv_timeout(timeout).expect("the view that came due");
+		let (mut term, seen) = owner_turn(term, &go, |term| lens_text(term).is_some());
+		assert_eq!(seen, Some(true), "the view before stays up");
+
+		go.send(()).unwrap();
+		let deadline = Instant::now() + timeout;
+		while lens_text(&term).as_deref() != Some("4001 lines") {
+			term.release();
+			assert!(Instant::now() < deadline, "the new view never showed");
+			std::thread::sleep(Duration::from_millis(1));
+		}
+	}
+
+	/// The owner resets the screen while a lens reads: the block is gone for
+	/// good, and what follows the command still arrives.
+	#[test]
+	fn a_reset_during_a_lens_read_drops_its_block_and_keeps_the_rest() {
+		let (term, inbox, reads, go, credits) = slow_terminal(true);
+		let output = numbered(4_000);
+		let bytes = format!("\x1b]133;C;cmdline=slow\x07{output}\x1b]133;D;0\x07after");
+		inbox.push_output(Bytes::from(bytes), 7);
+		let timeout = Duration::from_secs(10);
+		reads.recv_timeout(timeout).expect("the lens reads");
+		let (term, reset) = owner_turn(term, &go, |term| term.screen_mut().feed(b"\x1bc"));
+		assert_eq!(reset, Some(()));
+		go.send(()).unwrap();
+		assert_eq!(credits.recv_timeout(timeout), Ok(7));
+		assert!(term.screen().surfaces().is_empty());
+		assert!(shows(&term, "after"));
 	}
 }

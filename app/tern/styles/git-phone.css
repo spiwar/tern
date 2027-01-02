@@ -224,6 +224,10 @@
 					border-radius: 6px;
 					font-size: 12px;
 				}
+				.fic {
+					width: 18px;
+					height: 18px;
+				}
 				.kp-txt {
 					flex: 1;
 					min-width: 0;
@@ -282,11 +286,6 @@
 				}
 				&.closed .fchev {
 					transform: rotate(-90deg);
-				}
-				.fic {
-					width: 18px;
-					height: 18px;
-					color: var(--t3);
 				}
 				.ki-name {
 					flex: 1;

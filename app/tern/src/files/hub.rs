@@ -699,7 +699,7 @@ fn copy_note_image(from: &Path, to: &Path) -> Result<bool, Error> {
 		},
 		Err(error) => return Err(error.into()),
 	};
-	let copied = io::copy(&mut image, &mut copy).and_then(|_| copy.sync_all());
+	let copied = io::copy(&mut image, &mut copy).and_then(|_| stencil_os::fs::sync(&copy));
 	drop(copy);
 	if let Err(error) = copied {
 		remove_copies(&[to.to_path_buf()]);

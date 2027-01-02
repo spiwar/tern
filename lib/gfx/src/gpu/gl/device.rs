@@ -66,7 +66,7 @@ impl Drop for GlDevice {
 type Units = Vec<(u8, Option<u8>)>;
 
 /// The error of a call the device's thread no longer takes.
-fn gone() -> Error {
+pub(super) fn gone() -> Error {
 	Error::Gpu(stencil_i18n::tr!("error.the_opengl_device_is_gone").into_owned())
 }
 
@@ -481,6 +481,8 @@ impl Device<Gl> for GlDevice {
 			platform: self.display.platform,
 			latency:  1,
 			texture:  None,
+			pending:  None,
+			set_up:   false,
 		})
 	}
 }

@@ -6,11 +6,12 @@ use std::{
 	io::{self, Write},
 	path::{Path, PathBuf},
 	sync::{Arc, OnceLock},
+	thread::{self, Thread},
 	time::Duration,
 };
 
-use parking_lot::{Condvar, Mutex};
-use stencil_thread::{Builder, Qos};
+use parking_lot::Mutex;
+use stencil_thread::{Builder, PriorityMutex, Qos};
 use tracing::{Level, Metadata};
 use tracing_subscriber::fmt::{MakeWriter, format::Writer, time::FormatTime};
 
@@ -34,10 +35,13 @@ pub struct LogFile(Arc<Shared>);
 
 /// What the logging threads and the writer share.
 struct Shared {
-	/// Formatted lines not yet written, and how many were dropped.
-	pending: Mutex<Pending>,
-	/// Wakes the writer.
-	wake:    Condvar,
+	/// Formatted lines not yet written, and how many were dropped. Every
+	/// thread that logs takes it, the UI thread too, and so does the writer in
+	/// the background class: a waiter has to lend the holder its priority, or
+	/// a busy machine keeps the holder off-core while the UI waits.
+	pending: PriorityMutex<Pending>,
+	/// The writer's thread, parked between batches.
+	writer:  OnceLock<Thread>,
 	/// The file; held across taking a batch and writing it, so batches land
 	/// in order whoever writes them.
 	disk:    Mutex<Disk>,
@@ -71,12 +75,13 @@ impl LogFile {
 		fs::create_dir_all(dir)?;
 		let disk = Disk::open(dir.join(format!("{role}.log")))?;
 		let shared = Arc::new(Shared {
-			pending: Mutex::new(Pending::default()),
-			wake:    Condvar::new(),
+			pending: PriorityMutex::new(Pending::default()),
+			writer:  OnceLock::new(),
 			disk:    Mutex::new(disk),
 		});
 		let writer = Arc::clone(&shared);
-		Builder::new("stencil-log", Qos::Background).spawn(move || writer.run())?;
+		let handle = Builder::new("stencil-log", Qos::Background).spawn(move || writer.run())?;
+		let _ = shared.writer.set(handle.thread().clone());
 		let _ = LOG.set(Arc::clone(&shared));
 		Ok(Self(shared))
 	}
@@ -91,10 +96,8 @@ pub fn flush() {
 
 /// Wakes the writer for the buffered lines, without waiting for it.
 pub fn flush_soon() {
-	let Some(shared) = LOG.get() else { return };
-	let pending = !shared.pending.lock().bytes.is_empty();
-	if pending {
-		shared.wake.notify_one();
+	if let Some(shared) = LOG.get() {
+		shared.wake();
 	}
 }
 
@@ -103,13 +106,16 @@ impl Shared {
 	/// soon as a warning, an error or [`WAKE`] bytes arrive.
 	fn run(&self) {
 		loop {
-			{
-				let mut pending = self.pending.lock();
-				if pending.bytes.is_empty() {
-					self.wake.wait_for(&mut pending, INTERVAL);
-				}
-			}
+			thread::park_timeout(INTERVAL);
 			self.write_pending();
+		}
+	}
+
+	/// Wakes the writer, or has its next park return at once when it is busy
+	/// writing. Takes no lock.
+	fn wake(&self) {
+		if let Some(writer) = self.writer.get() {
+			writer.unpark();
 		}
 	}
 
@@ -203,7 +209,7 @@ impl Write for Line<'_> {
 			self.urgent || pending.bytes.len() >= WAKE
 		};
 		if wake {
-			self.shared.wake.notify_one();
+			self.shared.wake();
 		}
 		Ok(buf.len())
 	}
@@ -251,13 +257,15 @@ impl FormatTime for Stamp {
 
 #[cfg(test)]
 mod tests {
+	use std::time::Instant;
+
 	use super::*;
 
 	/// A log in a scratch directory, without its writer thread.
 	fn scratch(dir: &Path) -> Shared {
 		Shared {
-			pending: Mutex::new(Pending::default()),
-			wake:    Condvar::new(),
+			pending: PriorityMutex::new(Pending::default()),
+			writer:  OnceLock::new(),
 			disk:    Mutex::new(Disk::open(dir.join("app.log")).expect("open")),
 		}
 	}
@@ -279,6 +287,28 @@ mod tests {
 		shared.write_pending();
 		let text = fs::read_to_string(dir.path().join("app.log")).expect("read");
 		assert_eq!(text, "one\ntwo\nthree\n");
+	}
+
+	/// A wake sent while the writer is busy must not be lost: its next park
+	/// returns at once.
+	#[test]
+	fn urgent_lines_and_large_batches_wake_a_busy_writer() {
+		let dir = tempfile::tempdir().expect("dir");
+		let shared = scratch(dir.path());
+		// This thread stands in for the writer.
+		shared.writer.set(thread::current()).expect("unset");
+		let woken = || {
+			let limit = Duration::from_secs(60);
+			let start = Instant::now();
+			thread::park_timeout(limit);
+			start.elapsed() < limit
+		};
+		Line { shared: &shared, urgent: true }
+			.write_all(b"urgent\n")
+			.expect("write");
+		assert!(woken(), "a warning wakes the writer");
+		line(&shared, &"x".repeat(WAKE));
+		assert!(woken(), "a large batch wakes the writer");
 	}
 
 	#[test]

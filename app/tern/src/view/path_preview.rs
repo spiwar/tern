@@ -30,6 +30,7 @@ use std::path::Path;
 use stencil_code::LineRange;
 use stencil_highlight::Grammar;
 use stencil_i18n::{Arg, tr};
+use stencil_icons::Entry;
 use stencil_kit::{
 	AttachedPopover, Popover,
 	motion::{Pin, fling::SpringParams, reveal_spring},
@@ -454,12 +455,12 @@ fn head(target: &Target) -> Head {
 				_ => String::new(),
 			};
 			let icon = if *dir {
-				Icon::Folder
+				stencil_icons::Icon::for_entry(file.name(), Entry::Folder { open: false })
 			} else {
-				Icon::from(stencil_code::Kind::guess(&file.path).icon())
+				file.icon()
 			};
 			Head {
-				icon,
+				icon: icon.into(),
 				label: tr!("phone.path_preview.preview", name = &name),
 				title: format!("{}{at}", file.path.display()),
 				dir: parent,

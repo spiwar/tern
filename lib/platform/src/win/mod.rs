@@ -108,6 +108,7 @@ mod clipboard;
 mod clock;
 mod cursor;
 mod dialog;
+mod displays;
 mod drag;
 mod frame;
 #[cfg(feature = "global-input")]

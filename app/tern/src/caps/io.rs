@@ -606,7 +606,7 @@ mod os {
 				if unsafe { libc::fchmod(file.as_raw_fd(), mode) } < 0 {
 					return Err(io::Error::last_os_error());
 				}
-				file.sync_all()
+				stencil_os::fs::sync(&file)
 			})();
 			let renamed = written.and_then(|()| {
 				// SAFETY: both names are relative to the same open directory.

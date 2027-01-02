@@ -106,7 +106,7 @@ pub(in crate::view) static FACTORY: super::block::Factory = super::block::Factor
 		let policy: stencil_editor::EditorPolicy = cx.prepared();
 		let id = cx.pane.id;
 		let block = cx.pane.file().expect("a file block");
-		cx.chrome(block.glyph().icon(), "file");
+		cx.chrome(block.icon(), "file");
 		let rendered = cx.session.settings.files.markdown_rendered;
 		let ui = cx.ui;
 		// FileView reads its policy when mounting and lends the same source
@@ -277,7 +277,7 @@ pub(super) use paths::{HubPath, linked_file, look_up};
 pub use paths::{file_url, link_path, page_url, pane_dir};
 pub(crate) use paths::{normalize, resolve, resolve_at};
 pub use phone::{Return, keep_as_tab, open_page, phone_crumbs, phone_pop};
-pub(super) use preview::{PreviewData, TEXT_BYTES, preview_file, preview_text};
+pub(super) use preview::{PreviewData, Previewed, TEXT_BYTES, preview_file, preview_text};
 pub use quick::quick_look;
 use saves::*;
 pub use saves::{auto_save_pending, save, saving, window_blurred};
@@ -629,7 +629,7 @@ const RECORD_MS: f64 = 500.0;
 const NOTE_UNDO_MS: f64 = 6_500.0;
 
 /// How many recently opened files the Files scope remembers.
-const RECENT: usize = 24;
+const RECENT: usize = 10;
 
 /// A byte fetch in flight and what it is for.
 struct Fetch {
@@ -1175,6 +1175,19 @@ impl Files {
 		self.recent.retain(|f| f != file);
 		self.recent.insert(0, file.clone());
 		self.recent.truncate(RECENT);
+	}
+
+	/// Forgets one history entry without touching the file.
+	pub(super) fn forget_recent(&mut self, file: &FileRef) {
+		self.recent.retain(|f| f != file);
+	}
+
+	/// Forgets the history under `root` without touching other directories or
+	/// hosts.
+	pub(super) fn clear_recent(&mut self, root: &FileRef) {
+		self
+			.recent
+			.retain(|f| f.host != root.host || crate::pathlink::below(&f.path, &root.path).is_none());
 	}
 
 	/// The document showing `file`.

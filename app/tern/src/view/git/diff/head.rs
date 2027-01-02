@@ -1,5 +1,7 @@
 //! The surface header, the find bar and the floating bar for picked lines.
 
+use std::path::Path;
+
 use stencil_code::find::FindOption;
 use stencil_git::{
 	Encoding,
@@ -223,6 +225,7 @@ pub fn sync(app: &mut Tern, id: u64) {
 	let review = git::review::is(app, id);
 	let comment_file = review && open.mode == OpenMode::Diff;
 	let (dir, name) = fmt::split_path(&req.path);
+	let icon = Icon::from(stencil_icons::Icon::for_path(Path::new(name)));
 	let stat_parts = match (kind.as_deref(), stats) {
 		(None, Some((a, d))) => Some(patch_view::diffstat_parts(
 			stencil_diff::patch::Diffstat {
@@ -287,7 +290,7 @@ pub fn sync(app: &mut Tern, id: u64) {
 		<div>
 		<div class="kd-h1">
 			<div class="kd-id">
-				<span class="kd-fic"><i:file/></span>
+				<span class="kd-fic"><i:{icon}/></span>
 				<div class="kd-path" title={&req.path}>
 					<span class="dir">{dir}</span><span class="nm">{name}</span>
 				</div>

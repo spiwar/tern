@@ -4,6 +4,28 @@
    reading surface is the terminal's material (--tv-bg/--tv-fg), so
    terminals and files read as one surface. */
 
+@scope (.ed-hex) {
+	:scope {
+		/* Shared by the painted desktop rows and the touch cells. */
+		--ed-hex-null: var(--t3);
+		--ed-hex-control: var(--tk-number, var(--warn-ink));
+		--ed-hex-high: var(--tk-function, var(--accent-ink));
+	}
+	.ed-hx-b,
+	.ed-hx-a {
+		color: var(--ed-fg);
+		&.hx-null {
+			color: var(--ed-hex-null);
+		}
+		&.hx-control {
+			color: var(--ed-hex-control);
+		}
+		&.hx-high {
+			color: var(--ed-hex-high);
+		}
+	}
+}
+
 @scope (.ed, .ed-info, .ed-compare, .ed-docx, .ed-diagram) {
 	:scope.ed {
 		--ed-bar-h: 34px;
@@ -643,9 +665,13 @@
 		position: absolute;
 		inset: 0;
 		z-index: 4;
-		align-items: center;
+		/* one wrapped line, for `align-content`: taller than the view, it starts at the top and scrolls */
+		flex-wrap: wrap;
+		align-content: safe center;
 		justify-content: center;
 		padding: 16px;
+		overflow: hidden auto;
+		scrollbar-width: thin;
 		&.on {
 			display: flex;
 		}
@@ -653,7 +679,7 @@
 		&.skeleton {
 			align-items: flex-start;
 			justify-content: flex-start;
-			flex-direction: column;
+			flex-flow: column nowrap;
 			gap: 0;
 			padding: 10px 0 0 63px;
 			opacity: 0;
@@ -751,10 +777,12 @@
 	}
 	.ed-meta-dl {
 		display: grid;
-		grid-template-columns: auto auto;
+		grid-template-columns: fit-content(40%) minmax(0, 1fr);
+		max-width: 100%;
 		gap: 3px 14px;
 		margin: 6px 0 0;
 		font-size: 13px;
+		overflow-wrap: anywhere;
 		dt {
 			color: var(--t3);
 			text-align: right;

@@ -12,7 +12,8 @@
 #   OSC 133;A          the prompt is starting
 #   OSC 133;B          the prompt has been printed
 #   OSC 133;C          a command is starting; its output follows, with the
-#                      command line
+#                      command line, and what it runs when the command is
+#                      written `^name`
 #   OSC 133;D;<status> a command finished with <status>
 #   OSC 7              the working directory, as a file:// URL; a drive path is
 #                      file://host/C:/dir
@@ -246,11 +247,11 @@ do --env {
 	# that reads the output, so Tern can show it natively. Lines with pipes,
 	# lists or redirections get none, nor do commands whose lens is off
 	# (`TERN_LENSES_OFF`).
-	let hints = {|line|
+	let hints = {|line, words|
 		if ($env.TERN_LENSES? | default "") != "1" or ($line =~ '[|;&<>]') {
 			return []
 		}
-		mut w = ($line | split row " " | where $it != "")
+		mut w = if $words == null { $line | split row " " | where $it != "" } else { $words }
 		let wrappers = [sudo env time command nice nohup]
 		while ($w | is-not-empty) and (($w.0 in $wrappers) or ($w.0 =~ '^[A-Za-z_][A-Za-z0-9_]*=')) {
 			let first = $w.0
@@ -474,6 +475,47 @@ do --env {
 	# around it as around a command line: it is not one.
 	let ask_command = "do $env.__tern.ask"
 
+	# The line and literal words of a command forced external by `^`. The
+	# flattened AST exposes input-relative byte spans and, for `NAME=value
+	# ^cmd`, the tokens inside the implicit `with-env` closure.
+	let external = {|line|
+		if not ($line | str contains "^") or $line !~ '^\s*(\^|[A-Za-z_][A-Za-z0-9_]*=)' or ($line =~ '[[:cntrl:]]') {
+			return null
+		}
+		let parts = (try { ast --flatten $line } catch { [] })
+		let command = ($parts | skip while {|part| $part.shape in [shape_string shape_record] })
+		let words = if ($command | get 0?.shape?) == "shape_closure" and ($command | get 0?.content?) == "^" {
+			$command | skip 1
+		} else if ($line | str trim --left | str starts-with "^") {
+			$command
+		} else {
+			return null
+		}
+		let head = ($words | get 0?)
+		if $head.shape? != "shape_external" { return null }
+
+		let at = $head.span.start - 1
+		let bytes = ($line | encode utf-8)
+		if $at < 0 or ($bytes | bytes at $at..$at) != 0x[5e] { return null }
+		let run = (($bytes | bytes at ..<$at | decode utf-8) + ($bytes | bytes at ($at + 1).. | decode utf-8))
+		let argv = if ($words | skip 1 | all {|part| $part.shape == "shape_externalarg" }) {
+			$words | each {|part|
+				let word = $part.content
+				if ($word | str starts-with "'") or ($word | str starts-with '"') {
+					try { $word | from nuon } catch { $word }
+				} else {
+					$word
+				}
+			}
+		} else {
+			[]
+		}
+		{line: $run, words: $argv}
+	}
+
+	# `text` as one shell word, for `cmdline=`.
+	let quoted = {|text| "'" + ($text | str replace -a "'" "'\\''") + "'" }
+
 	# Last of the hooks before a command line runs, right before its output.
 	let execute = {||
 		let line = (commandline)
@@ -484,11 +526,17 @@ do --env {
 		if ($line =~ '^#[^\n]*\n') { return }
 		$env.__tern.ran = true
 		$env.__tern.last = $line
+		let external = (do $external $line)
 		if $marks {
-			do $emit $"\e]133;C;cmdline_url=($line | url encode --all)\a"
+			let lines = if $external != null {
+				$"cmdline=(do $quoted $line);cmdline_expanded=(do $quoted $external.line)"
+			} else {
+				$"cmdline_url=($line | url encode --all)"
+			}
+			do $emit $"\e]133;C;($lines)\a"
 		}
 		mut hinted = []
-		for hint in (do $hints $line) {
+		for hint in (do $hints $line $external.words?) {
 			let set = $hint.name in $env
 			let value = if $set { $env | get $hint.name } else { null }
 			$hinted = ($hinted | append {name: $hint.name, set: $set, value: $value})

@@ -78,10 +78,11 @@ use self::{
 	elements::ElementIndex,
 	groups::Values,
 	matching::{
-		ActiveSubject, AncestorDeps, Bloom, Feature, Finder, HasChange, HasReach, Placement, STATES,
-		activate_subjects, element_bounds, matches_any, push_subject, reach_below, subject_classes,
+		ActiveSubject, AncestorDeps, Bloom, Feature, Finder, HasChange, HasMemo, HasReach, Placement,
+		STATES, activate_subjects, element_bounds, matches_any, push_subject, reach_below,
+		subject_classes,
 	},
-	sheet::{Matched, Rule, RuleIndex, SheetRecord},
+	sheet::{Matched, RuleIndex, SheetRecord},
 };
 pub(crate) use self::{
 	cascade::{departs_undeclared, undeclared_style, zoom_lengths},
@@ -857,6 +858,8 @@ pub struct Styles {
 	deps_stale: bool,
 	/// The elements by what `deps` finds its subjects with.
 	elements: ElementIndex,
+	/// The `:has()` answers of the walk in progress ([`Styles::has_memo`]).
+	has_memo: RefCell<HasMemo>,
 	/// Longhands some rule sets to `inherit` explicitly (a compiled sheet's
 	/// rule counts once it first matches, [`sheet::note`]).
 	explicit_inherit: Cell<Longhands>,
@@ -942,6 +945,7 @@ impl Default for Styles {
 			deps: AncestorDeps::default(),
 			deps_stale: false,
 			elements: ElementIndex::default(),
+			has_memo: RefCell::default(),
 			explicit_inherit: Cell::new([0; WORDS]),
 			uses_position: false,
 			uses_siblings: false,
@@ -1042,6 +1046,13 @@ impl Styles {
 		self.walking || !self.dirty
 	}
 
+	/// Where the `:has()` tests of a running walk share their answers; `None`
+	/// outside one and in an extension hook, where the tree may change
+	/// between two tests.
+	fn has_memo(&self) -> Option<&RefCell<HasMemo>> {
+		self.walking.then_some(&self.has_memo)
+	}
+
 	/// Schedules a full re-match and recompute.
 	fn invalidate_all(&mut self) {
 		self.full = true;
@@ -1087,8 +1098,7 @@ impl Styles {
 		removed
 	}
 
-	/// Drops the rules of `removed` sheets from the index and the
-	/// `@keyframes` they introduced.
+	/// Drops the rules and `@keyframes` of `removed` sheets.
 	fn forget(&mut self, removed: &[SheetRecord]) {
 		if removed.is_empty() {
 			return;
@@ -1096,10 +1106,6 @@ impl Styles {
 		for key in removed.iter().filter_map(SheetRecord::component_key) {
 			self.component_sheets.remove(&key);
 		}
-		let rules: Vec<Rc<Rule>> = removed
-			.iter()
-			.flat_map(|s| s.rules.iter().cloned())
-			.collect();
 		for old in removed.iter().flat_map(|s| &s.keyframes) {
 			if let Some(active) = self.keyframes.get_mut(old.block.name.as_str())
 				&& Rc::ptr_eq(active, old)
@@ -1117,8 +1123,8 @@ impl Styles {
 				}
 			}
 		}
-		self.index.remove_rules(&rules);
-		if rules.iter().any(|rule| {
+		self.index.remove_sheets(removed);
+		if removed.iter().flat_map(|sheet| &sheet.rules).any(|rule| {
 			rule
 				.selectors
 				.iter()
@@ -1631,10 +1637,16 @@ pub(crate) fn extension_hook<R>(doc: &mut Document, hook: impl FnOnce(&mut Docum
 	let generation = doc.generation();
 	doc.styles.walking = false;
 	let result = hook(doc);
-	doc.styles.walking = true;
-	if doc.generation() != generation {
+	// Demand resolution keeps the generation still, whatever the hook changed.
+	if doc.styles.demand_resolution || doc.generation() != generation {
+		// The walk may style the trees the hook built: no later change may
+		// take them for unstyled ones ([`HasSeen::fresh`]).
+		flush_has_changes(doc);
+		doc.styles.has_epoch += 1;
 		doc.styles.index.clear_scope_cache();
+		doc.styles.has_memo.get_mut().clear();
 	}
+	doc.styles.walking = true;
 	result
 }
 
@@ -1675,6 +1687,7 @@ fn begin_walk(doc: &mut Document, full: bool) -> Walk {
 		walk.forget_viewport_shared();
 		walk.shared_viewport = doc.viewport;
 	}
+	doc.styles.has_memo.get_mut().clear();
 	walk.bloom.ensure(doc.styles.deps.bloom_values);
 	walk.subjects.clear();
 	walk.subject_classes = 0;
@@ -2821,8 +2834,9 @@ fn has_event(doc: &mut Document, node: NodeId, event: HasEvent, index: Option<us
 /// here. State alone cannot change those groups. An inserted element, or one
 /// under another parent than at the last run, is new where it stands and
 /// matched nothing there before (a leaving one is recorded as standing
-/// nowhere); groups read before the sheets' arguments changed count as
-/// every group.
+/// nowhere). Once the sheets' arguments changed, the groups read before
+/// count as every group for a changed element and as its present ones for a
+/// leaving one, which has not changed since or it would have been seen.
 ///
 /// An element never styled that comes in under a parent outside such a
 /// tree roots one until the next style walk ([`HasSeen::fresh`]): changes
@@ -2850,15 +2864,14 @@ fn invalidate_has(doc: &mut Document, node: NodeId, event: HasEvent, index: Opti
 	let (generation, groups) = doc.styles.deps.has_groups(doc, node);
 	// One never observed did not come: what it matched here is not known.
 	let came = event == HasEvent::Entered || seen.parent.is_some_and(|p| Some(p) != parent);
-	// A sheet may introduce the first `:has()` after the tree was built.
-	// Without a previous observation, only an actual insertion is known
-	// to have matched nothing at this position.
-	let before = if event != HasEvent::Entered && seen.generation != generation {
-		u32::MAX
-	} else if came {
-		0
-	} else {
-		seen.groups
+	let before = match event {
+		// A sheet brought new arguments after the element was last seen. What
+		// it matched before a change is not known, but a leaving element would
+		// have been seen changing: it matches what it did all along.
+		HasEvent::Changed if seen.generation != generation => u32::MAX,
+		HasEvent::Leaving if seen.generation != generation => groups,
+		_ if came => 0,
+		_ => seen.groups,
 	};
 	let stands = if event == HasEvent::Leaving {
 		None
@@ -2890,8 +2903,13 @@ fn invalidate_has(doc: &mut Document, node: NodeId, event: HasEvent, index: Opti
 			doc.styles.deps.has_context(n)
 		}
 	};
+	// What waits on a root changed in place goes on waiting, also once a new
+	// tree took it in ([`merge_nested_has_changes`]).
+	let pending = seen
+		.pending
+		.filter(|_| event == HasEvent::Changed && seen.fresh == epoch);
 	doc.nodes[node].style.cache.has_seen =
-		HasSeen { parent: stands, generation, groups, fresh, root, pending: None };
+		HasSeen { parent: stands, generation, groups, fresh, root, pending };
 	let Some(tree) = tree else {
 		let change = HasChange {
 			groups: before | groups,
@@ -2921,27 +2939,106 @@ fn invalidate_has(doc: &mut Document, node: NodeId, event: HasEvent, index: Opti
 	}
 }
 
+/// Whether `node` roots a tree built since the last style walk, whose `epoch`
+/// this is ([`HasSeen::fresh`]): all of it matches anew in the next one.
+fn roots_fresh_tree(doc: &Document, node: NodeId, epoch: u64) -> bool {
+	let seen = &doc.nodes[node].style.cache.has_seen;
+	seen.fresh == epoch && seen.root == node
+}
+
+/// Hands the changes waiting on `roots` to the outermost tree built since the
+/// last walk around each, adding its root when none waited there. A tree
+/// filled off the document roots each branch by itself, as nothing around it
+/// has come in yet.
+fn merge_nested_has_changes(doc: &mut Document, roots: &mut Vec<NodeId>, epoch: u64) {
+	for i in 0..roots.len() {
+		let root = roots[i];
+		if !doc.contains(root) {
+			continue;
+		}
+		let outer = doc
+			.inclusive_ancestors(root)
+			.take_while(|&id| doc.nodes[id].style.cache.has_seen.fresh == epoch)
+			.last();
+		let Some(outer) = outer.filter(|&id| id != root && roots_fresh_tree(doc, id, epoch)) else {
+			continue;
+		};
+		let Some(groups) = doc.nodes[root].style.cache.has_seen.pending.take() else {
+			continue;
+		};
+		let pending = &mut doc.nodes[outer].style.cache.has_seen.pending;
+		if pending.is_none() {
+			roots.push(outer);
+		}
+		*pending = Some(pending.unwrap_or(0) | groups);
+	}
+}
+
 /// Searches the anchors the changes inside each tree built since the last
 /// walk may flip, from its root ([`has_event`]); run before a walk or a path
 /// read consumes the marks. A root that left its place since searched then,
 /// with everything below it.
+///
+/// Such trees side by side search once, from the first of them: it stands no
+/// further from an anchor before them than the others do, and those among
+/// them match anew. Otherwise each item of a long list mounted at once would
+/// go through all the items before it.
 fn flush_has_changes(doc: &mut Document) {
 	if doc.styles.has_pending.is_empty() {
 		return;
 	}
 	let epoch = doc.styles.has_epoch;
-	for root in std::mem::take(&mut doc.styles.has_pending) {
-		if !doc.contains(root) {
-			continue;
-		}
-		let seen = &mut doc.nodes[root].style.cache.has_seen;
-		let Some(groups) = seen.pending.take() else {
-			continue;
+	let mut roots = std::mem::take(&mut doc.styles.has_pending);
+	merge_nested_has_changes(doc, &mut roots, epoch);
+	let mut placed: Vec<(NodeId, NodeId)> = roots
+		.into_iter()
+		.filter(|&root| doc.contains(root) && roots_fresh_tree(doc, root, epoch))
+		.filter_map(|root| {
+			let n = &doc.nodes[root];
+			n.style.cache.has_seen.pending?;
+			Some((n.parent?, root))
+		})
+		.collect();
+	placed.sort_unstable();
+	// The root to search from, the argument groups and whether a context
+	// compound of an argument matches a root.
+	let mut searches: SmallVec<[(NodeId, (u32, bool)); 4]> = SmallVec::new();
+	for list in placed.chunk_by(|a, b| a.0 == b.0) {
+		let (parent, only) = list[0];
+		let children = match list {
+			[_] => std::slice::from_ref(&only),
+			// Unstyled roots are dirty, so none stands before the bound.
+			_ => {
+				let n = &doc.nodes[parent];
+				n.children
+					.get(n.style.cache.dirty_from..)
+					.unwrap_or(&n.children)
+			},
 		};
-		if seen.fresh != epoch || seen.root != root {
-			continue;
+		let mut first = None;
+		let mut waiting = None;
+		for &child in children {
+			let n = &doc.nodes[child];
+			if n.is_text() || n.pseudo.is_some() {
+				continue;
+			}
+			if !roots_fresh_tree(doc, child, epoch) {
+				searches.extend(first.take().zip(waiting.take()));
+				continue;
+			}
+			first.get_or_insert(child);
+			if let Some(groups) = n.style.cache.has_seen.pending {
+				let (all, context) = waiting.get_or_insert((0, false));
+				*all |= groups;
+				*context |= doc.styles.deps.has_context(n);
+			}
 		}
-		let context_changed = doc.styles.deps.has_context(&doc.nodes[root]);
+		searches.extend(first.zip(waiting));
+	}
+	for (_, root) in placed {
+		doc.nodes[root].style.cache.has_seen.pending = None;
+	}
+	for (root, (groups, context_changed)) in searches {
 		let change = HasChange { groups, states: None, subtree: false, index: None, context_changed };
 		apply_has_change(doc, root, change);
 	}
@@ -4740,7 +4837,7 @@ fn spares(doc: &Document, node: NodeId, changed: &Longhands) -> Option<Longhands
 		.matched
 		.iter()
 		.filter(|m| m.pseudo.is_none())
-		.flat_map(|m| m.rule.declarations().iter().map(|d| (d, m.rule.confined)))
+		.flat_map(|m| m.rule.declarations().iter().map(|d| (d, m.rule.confined())))
 		.chain(
 			inline
 				.map_or_default(InlineStyle::rest)

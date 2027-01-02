@@ -1220,14 +1220,16 @@ fn on_pointer_move(doc: &mut Document, root: NodeId, ev: &Event) {
 	});
 }
 
-/// A mouse or pen left the view: the bar goes unless a drag holds it.
+/// A mouse or pen left the view: the bar goes unless a drag holds it. A pen
+/// lifted off the screen leaves it up for the rest of [`HUD_IDLE_MS`], as a
+/// finger does, so the next tap can reach it.
 fn on_pointer_leave(doc: &mut Document, root: NodeId, ev: &Event) {
-	if ev.pointer.kind == PointerType::Touch {
-		return;
-	}
+	let direct = doc.direct(ev.pointer);
 	with_video(doc, root, |doc, v| {
 		v.hover = false;
-		v.hud_until = 0.0;
+		if !direct {
+			v.hud_until = 0.0;
+		}
 		v.sync_hud(doc);
 	});
 }
@@ -1265,9 +1267,9 @@ fn on_stage_down(doc: &mut Document, root: NodeId, ev: &mut Event) {
 
 fn on_stage_primary(doc: &mut Document, root: NodeId, ev: &mut Event) {
 	ev.prevent();
-	// A finger has no hover: its first tap raises the bar, a tap while it
-	// shows plays or pauses.
-	let touch = ev.pointer.kind == PointerType::Touch;
+	// A finger, or a pen on the screen, rests on nothing between taps: its
+	// first tap raises the bar, a tap while it shows plays or pauses.
+	let touch = doc.direct(ev.pointer);
 	with_video(doc, root, |doc, v| {
 		v.focus(doc);
 		if !touch || v.shown_hud {

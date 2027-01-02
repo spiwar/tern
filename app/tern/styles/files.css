@@ -368,9 +368,8 @@
 		gap: var(--ft-hg);
 		padding-left: var(--ft-hl);
 	}
-	/* a hidden tool is also scaled to nothing (no hits over the name), once its fade out ends: by `scale`, so the
-   press keeps the button's own transform (the kit's .icon-btn). These rules set the whole transition list, so
-   they carry the kit's recipe too: the plate there at once, gone over .15s, the press let go over .3s */
+	/* A hidden tool scales to nothing once it fades out, so it takes no hits
+	   over the file name. Its glyph keeps the kit's separate press motion. */
 	.ft-hb {
 		width: var(--ft-hb);
 		height: var(--ft-hb);
@@ -382,8 +381,7 @@
 			opacity 0.15s var(--ease),
 			scale 0s 0.15s,
 			background 0.15s var(--ease),
-			color 0.15s var(--ease),
-			transform 0.3s var(--out);
+			color 0.15s var(--ease);
 	}
 	/* a tool's open menu keeps the header as it was (its menu hangs from it, menus.rs show) */
 	.ft:hover .ft-rv,
@@ -397,8 +395,7 @@
 			opacity 0.15s var(--ease),
 			scale 0s,
 			background 0.15s var(--ease),
-			color 0.15s var(--ease),
-			transform 0.3s var(--out);
+			color 0.15s var(--ease);
 	}
 	.ft .ft-hb {
 		&:hover {
@@ -406,14 +403,12 @@
 				opacity 0.15s var(--ease),
 				scale 0s,
 				background 0s,
-				color 0s,
-				transform 0.3s var(--out);
+				color 0s;
 		}
 		&:active {
 			transition:
 				opacity 0.15s var(--ease),
-				scale 0s,
-				transform 0.1s var(--out);
+				scale 0s;
 		}
 		/* holds the pressed fill while its menu is open, as the kit's .sel-btn does */
 		&[aria-expanded='true'] {

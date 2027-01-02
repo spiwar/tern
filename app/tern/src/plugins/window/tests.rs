@@ -42,9 +42,9 @@ fn tab_items_keep_the_pressed_hosts_ids_and_retire_with_the_registration() {
 	"#;
 	load_entry(&mut app, dir.path(), "probe", entry);
 	let items = app.plugins.tab_items(&app.session, id, &[second, id]);
-	assert_eq!(items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(), ["New", "Fail"]);
-	items[1].2.run(&mut app);
-	items[0].2.run(&mut app);
+	assert_eq!(items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["New", "Fail"]);
+	items[1].action.run(&mut app);
+	items[0].action.run(&mut app);
 	let name = &app.session.host(host).expect("remote").name;
 	assert_eq!(plugin_strings(&app, "heard"), [
 		format!("{name}|{}|{}|{}", lua_id(space), lua_id(id), lua_id(pane)),
@@ -54,12 +54,12 @@ fn tab_items_keep_the_pressed_hosts_ids_and_retire_with_the_registration() {
 
 	app.plugins = Window::default();
 	assert!(app.plugins.tab_items(&app.session, id, &[]).is_empty());
-	items[0].2.run(&mut app);
+	items[0].action.run(&mut app);
 	load_entry(&mut app, dir.path(), "probe", entry);
-	items[0].2.run(&mut app);
+	items[0].action.run(&mut app);
 	assert!(plugin_strings(&app, "heard").is_empty(), "old click after reload");
 	let fresh = app.plugins.tab_items(&app.session, id, &[]);
-	fresh[0].2.run(&mut app);
+	fresh[0].action.run(&mut app);
 	assert_eq!(plugin_strings(&app, "heard").len(), 1);
 }
 
@@ -126,9 +126,9 @@ fn tab_items_with_the_same_id_in_different_plugins_are_independent() {
 	let mut app = event_app(vec![alpha, beta]);
 	let id = app.session.tab().expect("tab").id;
 	let items = app.plugins.tab_items(&app.session, id, &[]);
-	assert_eq!(items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(), ["Alpha", "Beta"]);
-	items[0].2.run(&mut app);
-	items[1].2.run(&mut app);
+	assert_eq!(items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Alpha", "Beta"]);
+	items[0].action.run(&mut app);
+	items[1].action.run(&mut app);
 	assert_eq!(heard(&app.plugins.registry.plugins[1]), [lua_id(id).to_string()]);
 }
 
@@ -156,23 +156,112 @@ fn tab_items_never_retarget_a_closed_selection_or_a_replaced_item() {
 	);
 	let items = app.plugins.tab_items(&app.session, a, &[]);
 	assert!(run_action(&mut app, "plugin.probe.change"));
-	items[0].2.run(&mut app);
+	items[0].action.run(&mut app);
 	let one = app.plugins.tab_items(&app.session, a, &[]);
 	let many = app.plugins.tab_items(&app.session, b, &[a, b]);
 	app.session.move_tab_to(a, 1);
-	one[0].2.run(&mut app);
+	one[0].action.run(&mut app);
 	app.session.close_tab(1);
-	one[0].2.run(&mut app);
-	many[0].2.run(&mut app);
+	one[0].action.run(&mut app);
+	many[0].action.run(&mut app);
 
 	let before_split = app.plugins.tab_items(&app.session, b, &[]);
 	app.session.split(crate::layout::Axis::Row);
-	before_split[0].2.run(&mut app);
+	before_split[0].action.run(&mut app);
 	let before_move = app.plugins.tab_items(&app.session, b, &[]);
 	let other = app.session.new_space(Some(String::from("other")));
 	assert!(app.session.move_tab_to_space(b, other));
-	before_move[0].2.run(&mut app);
+	before_move[0].action.run(&mut app);
 	assert_eq!(plugin_strings(&app, "heard"), [format!("New:{}", lua_id(a))]);
+}
+
+/// A title function labels the row by what was pressed, as one toggle for
+/// pinning and unpinning needs; one that fails hides only its own row.
+#[test]
+fn a_menu_items_title_function_reads_what_was_pressed() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let mut app = Tern::new(Session::new(Settings::default(), dir.path().into(), true));
+	app.session.new_tab();
+	let (a, b) = (app.session.tabs[0].id, app.session.tabs[1].id);
+	load_entry(
+		&mut app,
+		dir.path(),
+		"probe",
+		r#"
+		local tern = require("tern")
+		local pinned = {}
+		local function noop() end
+		assert(not pcall(tern.chrome.tab_item, { id = "none", run = noop }))
+		tern.chrome.tab_item({ id = "raises", title = function() error("no") end, run = noop })
+		tern.chrome.tab_item({ id = "nil", title = noop, run = noop })
+		tern.chrome.tab_item({
+			id = "pin",
+			title = function(info) return pinned[info.tab.id] and "Unpin tab" or "Pin tab" end,
+			run = function(info) pinned[info.tab.id] = not pinned[info.tab.id] end,
+		})
+	"#,
+	);
+	let titles = |app: &Tern, id| {
+		let items = app.plugins.tab_items(&app.session, id, &[]);
+		items.into_iter().map(|i| i.title).collect::<Vec<_>>()
+	};
+	assert_eq!(titles(&app, a), ["Pin tab"]);
+	app.plugins.tab_items(&app.session, a, &[])[0]
+		.action
+		.run(&mut app);
+	assert_eq!(titles(&app, a), ["Unpin tab"]);
+	assert_eq!(titles(&app, b), ["Pin tab"]);
+}
+
+/// A session's item gets the session pressed, not the current one, and a
+/// click after that session closed does nothing.
+#[test]
+fn session_items_keep_the_pressed_session_until_it_closes() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let mut app = Tern::new(Session::new(Settings::default(), dir.path().into(), true));
+	let first = app.session.space;
+	let tab = app.session.tab().expect("tab").id;
+	let host = app.session.host(hosts::host_of(first)).expect("host");
+	let host = host.name.clone();
+	app.session.rename_space(first, "work".into());
+	app.session.set_locked(first, true);
+	let second = app.session.new_space(Some(String::from("other")));
+	load_entry(
+		&mut app,
+		dir.path(),
+		"probe",
+		r#"
+		local tern = require("tern")
+		heard = {}
+		tern.chrome.tab_item({ id = "say", title = "Tab", run = error })
+		tern.chrome.session_item({
+			id = "say",
+			title = function(info) return "Say " .. info.session.name end,
+			available = function(info) return not info.session.current end,
+			run = function(info, cx)
+				local s = info.session
+				assert(cx ~= nil)
+				table.insert(heard, `{info.host}|{s.id}|{s.name}|{s.locked}|{table.concat(s.tabs, ",")}`)
+			end,
+		})
+	"#,
+	);
+	assert!(
+		app.plugins.session_items(&app.session, second).is_empty(),
+		"the current session is filtered out"
+	);
+	let items = app.plugins.session_items(&app.session, first);
+	assert_eq!(items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Say work"]);
+	items[0].action.run(&mut app);
+	let expected = [format!("{host}|{}|work|true|{}", lua_id(first), lua_id(tab))];
+	assert_eq!(plugin_strings(&app, "heard"), expected);
+	assert_eq!(app.session.space, second);
+
+	app.session.set_locked(first, false);
+	app.session.close_space(first);
+	assert!(app.session.space_of(first).is_none());
+	items[0].action.run(&mut app);
+	assert_eq!(plugin_strings(&app, "heard"), expected, "a click after the session closed");
 }
 
 /// A Files pane button registered again under its id keeps its place

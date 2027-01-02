@@ -2053,11 +2053,25 @@ struct Request {
 	scale:     f32,
 }
 
+/// What the store answered for a path ([`PathStore::keep`]).
+#[derive(Debug)]
+struct Resolved {
+	stored: Option<Stored>,
+	/// Prepass that resolved it, or a later one whose plan drew it.
+	used:   u64,
+}
+
+/// The stored rows of the paths one recording draws. A plan can draw a
+/// recording's paths under transforms the recording does not hold (a layer
+/// turned by its value slot), each a new entry, so past [`STORE_SHAPES`]
+/// those the last plan left undrawn go.
 #[derive(Debug, Default)]
 pub struct PathMemo {
 	recording: Option<(u64, u32, u64)>,
-	shapes:    HashMap<MemoKey, Option<Stored>>,
+	shapes:    HashMap<MemoKey, Resolved>,
 	pending:   HashMap<MemoKey, Request>,
+	/// Prepasses run.
+	pass:      u64,
 }
 
 impl PathMemo {
@@ -2075,6 +2089,9 @@ impl PathMemo {
 			return;
 		}
 		let key = (scene.stamp(), scale.to_bits(), store.epoch());
+		let last = self.pass;
+		self.pass += 1;
+		let used = self.pass;
 		if self.recording != Some(key) {
 			self.shapes.clear();
 			if self.recording.is_none_or(|(stamp, ..)| stamp != key.0) {
@@ -2099,22 +2116,28 @@ impl PathMemo {
 				self
 					.shapes
 					.entry(MemoKey::new(path, stroke, transform, scale))
-					.or_insert_with(|| store.keep(device, cache, path, stroke, transform, scale));
+					.or_insert_with(|| Resolved {
+						stored: store.keep(device, cache, path, stroke, transform, scale),
+						used,
+					});
 			}
 			// A cold path has no inline rows yet. Its first actual draw queues
 			// one promotion attempt (including at a nested raster's scale).
-			self.shapes.retain(|_, stored| stored.is_some());
+			self.shapes.retain(|_, known| known.stored.is_some());
+		} else if self.shapes.len() >= STORE_SHAPES {
+			self.shapes.retain(|_, known| known.used == last);
 		}
 		for (key, request) in self.pending.drain() {
-			self.shapes.entry(key).or_insert_with(|| {
-				store.keep(
+			self.shapes.entry(key).or_insert_with(|| Resolved {
+				stored: store.keep(
 					device,
 					cache,
 					&request.path,
 					request.stroke.as_ref(),
 					request.transform,
 					request.scale,
-				)
+				),
+				used,
 			});
 		}
 		// Lazy allocation on the first promoted path bumps `store.epoch()`.
@@ -2134,8 +2157,11 @@ impl PathMemo {
 	) -> Option<(Rect, u32)> {
 		self.recording?;
 		let key = MemoKey::new(path, stroke, transform, scale);
-		if let Some(stored) = self.shapes.get(&key) {
-			stored.and_then(|stored| stored.append(coverage, transform, visible, scale, data))
+		if let Some(known) = self.shapes.get_mut(&key) {
+			known.used = self.pass;
+			known
+				.stored
+				.and_then(|stored| stored.append(coverage, transform, visible, scale, data))
 		} else {
 			if self.pending.len() < STORE_SHAPES {
 				self.pending.entry(key).or_insert_with(|| Request {
@@ -2268,6 +2294,74 @@ mod tests {
 			(before + 1, 1),
 			"rotation starts a distinct generation"
 		);
+	}
+
+	/// A rotating layer replans its unchanged recording under a new linear
+	/// part every frame.
+	#[test]
+	fn animated_paths_do_not_pile_up_in_the_memo_of_an_unchanged_recording() {
+		use crate::{Fragment, FragmentId, Layer, SlotId, SlotValue};
+
+		struct NoGlyphs;
+		impl crate::GlyphSource for NoGlyphs {
+			fn rasterize(&mut self, _: crate::GlyphKey) -> Option<crate::GlyphImage> {
+				None
+			}
+		}
+
+		const LAYERS: usize = 8;
+		const DRAWS: usize = 32;
+		let paint = crate::Paint::Solid(stencil_color::Rgba::WHITE);
+		let whole = Rect::new(0.0, 0.0, 256.0, 256.0);
+		let slot = SlotId::next();
+		let mut scene = crate::Scene::new(stencil_color::Rgba8::TRANSPARENT);
+		let still = PathBuilder::from_circle(Vec2::splat(16.0), 9.0).unwrap();
+		scene.fill_path_edges(&still, FillRule::NonZero, Affine2::IDENTITY, &paint, Edges::Crisp);
+		for _ in 0..LAYERS {
+			scene.push_layer(Layer { slot: Some(slot), ..Layer::new(whole) });
+			for _ in 0..DRAWS {
+				let wide = PathBuilder::from_circle(Vec2::splat(128.0), 100.0).unwrap();
+				scene.fill_path(&wide, FillRule::NonZero, Affine2::IDENTITY, &paint);
+			}
+			scene.pop_layer();
+		}
+		let pane = Arc::new(Fragment {
+			id: FragmentId::next(),
+			version: 1,
+			size: whole.size(),
+			origin: Vec2::ZERO,
+			scene,
+		});
+		let mut root = crate::Scene::new(stencil_color::Rgba8::TRANSPARENT);
+		root.fragment(whole, &pane);
+
+		let gpu = crate::Gpu::new().unwrap();
+		if !PathStore::supported(&gpu.device) {
+			return;
+		}
+		let mut renderer = crate::Renderer::new(&gpu);
+		let still = MemoKey::new(&still, None, Affine2::IDENTITY, 1.0);
+		let mut most = 0;
+		for plan in 0..3 * STORE_SHAPES / (2 * LAYERS * DRAWS) {
+			let turn = stencil_math::Mat4::from_rotation_z(0.1 + plan as f32 * 1e-3);
+			renderer.set_slot(slot, SlotValue { opacity: None, transform: Some(turn) });
+			let black = stencil_color::Rgba::BLACK;
+			renderer.render_offscreen(&gpu, &root, &mut NoGlyphs, 256, 256, 1.0, black);
+			let memo = &renderer
+				.fragments
+				.get(pane.id)
+				.unwrap()
+				.canvas
+				.caches
+				.path_memo;
+			assert!(memo.pending.len() >= LAYERS * DRAWS, "every turned path is new to the memo");
+			if plan > 0 {
+				let kept = memo.shapes.get(&still).and_then(|known| known.stored);
+				assert!(kept.is_some(), "the still path stays in the store at plan {plan}");
+			}
+			most = most.max(memo.shapes.len());
+		}
+		assert!(most <= STORE_SHAPES + LAYERS * DRAWS, "{most} entries for one recording");
 	}
 
 	#[test]

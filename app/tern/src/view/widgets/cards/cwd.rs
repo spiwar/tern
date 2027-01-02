@@ -41,7 +41,7 @@ use crate::{
 		file::{FileRef, Open, Where},
 		hosts::{self, HostId},
 	},
-	view::{Tern, place::GitPart},
+	view::{Tern, explorer::entry_icon, place::GitPart},
 };
 
 /// The Directory widget's card.
@@ -358,7 +358,7 @@ impl Card for CwdCard {
 							for row in rows, key = (m.on, row.path.clone()) {
 								<button class="wgc-cwd-ent" class:dir={row.dir} title={row.title()}
 									on:click={OpenEntry { on: m.on, path: row.path.clone(), dir: row.dir }}>
-									<span class="wgc-cwd-ei" aria-hidden="true"><i:{if row.dir { Icon::Folder } else { Icon::File }}/></span>
+									<span class="wgc-cwd-ei" aria-hidden="true"><i:{entry_icon(&row.name, row.dir, false)}/></span>
 									<span class="wgc-cwd-en">{&row.name}</span>
 									<span class="wgc-cwd-age">{&row.age}</span>
 								</button>

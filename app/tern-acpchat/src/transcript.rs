@@ -113,6 +113,7 @@ use crate::model::{
 };
 
 mod context;
+mod past;
 mod plans;
 mod relays;
 mod subagents;

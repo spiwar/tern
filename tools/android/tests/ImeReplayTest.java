@@ -391,6 +391,56 @@ public final class ImeReplayTest {
         check("swiftkey's foreign region replaces nothing", k, "hello world.so");
     }
 
+    /** A key pressed and released through the input connection. */
+    private static void key(Keyboard k, int code, int meta) {
+        for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+            k.call(() -> k.ic().sendKeyEvent(new KeyEvent(0, 0, action, code, 0, meta)));
+        }
+    }
+
+    /**
+     * Samsung Keyboard in Korean (calls rebuilt from issue #2407, not recorded): a
+     * syllable, Space or a symbol as a key event, then the text from that syllable on
+     * re-marked and composed over. Keys that type nothing leave no text to re-mark.
+     */
+    private static void samsungRemarksAfterKey() {
+        int shift = KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
+        int ctrl = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
+        Object[][] typing = {
+            {"안", KeyEvent.KEYCODE_SPACE, 0, "안 녕"},
+            {"한", KeyEvent.KEYCODE_MINUS, 0, "한-둘"},
+            {"한", KeyEvent.KEYCODE_1, shift, "한!둘"},
+        };
+        for (Object[] t : typing) {
+            String composed = (String) t[3];
+            start(false, "");
+            Keyboard k = new Keyboard("samsung");
+            compose(k, (String) t[0]);
+            k.batch(() -> k.ic().finishComposingText());
+            key(k, (Integer) t[1], (Integer) t[2]);
+            int end = k.ic().getSurroundingText(0, 0, 0).getOffset();
+            k.batch(() -> {
+                k.ic().setComposingRegion(end - 2, end);
+                k.ic().setComposingText(composed, 1);
+            });
+            k.batch(() -> k.ic().finishComposingText());
+            check("samsung composes over '" + composed.substring(0, 2) + "'", k, composed);
+        }
+
+        int[][] others = {{KeyEvent.KEYCODE_DPAD_LEFT, 0}, {KeyEvent.KEYCODE_TAB, 0},
+            {KeyEvent.KEYCODE_A, ctrl}};
+        for (int[] other : others) {
+            start(false, "");
+            Keyboard k = new Keyboard("samsung");
+            k.call(() -> k.ic().commitText("한", 1));
+            key(k, other[0], other[1]);
+            int edits = sim.edits.size();
+            int end = k.ic().getSurroundingText(0, 0, 0).getOffset();
+            k.call(() -> k.ic().setComposingRegion(end - 1, end));
+            noDeletion(edits);
+        }
+    }
+
     /** No edit since the first {@code from} deleted native text. */
     private static void noDeletion(int from) {
         for (String edit : sim.edits.subList(from, sim.edits.size())) {
@@ -824,6 +874,7 @@ public final class ImeReplayTest {
                 () -> {
                     if (!field) {
                         swiftKeyForeignRegion();
+                        samsungRemarksAfterKey();
                     }
                 },
                 () -> {

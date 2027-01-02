@@ -11,7 +11,7 @@ that down by capability.
 | --- | --- | --- | --- | --- | --- |
 | Host half (`host` entry) | Yes, in the daemon | Yes, in the daemon | Yes, in the daemon | No; host entries are skipped | No |
 | Window half (`window` entry) | Yes | Yes | Yes | Yes | No |
-| Native code generation (`tern.runtime.jit`) | Yes, on CPUs Luau's code generator supports | Same | Same | No; always interpreted | Not applicable |
+| Native code generation in host halves (`tern.runtime.jit`) | Yes, on CPUs Luau's code generator supports | Same | Same | No; always interpreted | Not applicable |
 | `tern.process.run` | Yes | Yes | Yes | Raises `tern.process is not available on iOS` | Not applicable |
 | `tern.fetch` | Yes | Yes | Yes | Yes | Not applicable |
 | Plugin blocks visible | Yes | Yes | Yes | Yes, from attached hosts | Yes, from the serving host |
@@ -34,8 +34,9 @@ back from their saved state after a daemon restart
 ([Lifecycle and Reload](lifecycle.md#daemon-restart-and-upgrade)).
 
 **JIT.** Desktop release builds include Luau's native code generator and use
-it when the CPU is supported; otherwise they interpret. The macOS app is signed
-with `com.apple.security.cs.allow-jit` so the hardened runtime allows the
+it for host halves when the CPU is supported; otherwise, and for window
+halves, they interpret. The macOS app is signed with
+`com.apple.security.cs.allow-jit` so the hardened runtime allows the
 executable memory it needs. `tern.runtime.jit` and the `jit` field of
 `tern plugin list --json` report it. Plugin code behaves the same either
 way. See [Runtime, Budgets, and JIT](runtime.md#jit).

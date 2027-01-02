@@ -17,6 +17,8 @@ mod ops;
 mod preview;
 mod thumbs;
 mod views;
+
+pub(super) use model::entry_icon;
 #[cfg(native)]
 pub mod world;
 

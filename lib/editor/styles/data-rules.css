@@ -1,6 +1,9 @@
-/* The rules view (`.ed-dr`, `.ed-dr-*`): an ignore or attributes file as its rules. Two panes: the rules
-   (check a path, rows with line numbers, pattern tokens, attribute chips and the census' facts, suggestions)
-   and, on the right, what the selection and the checked path come to. Selection is the neutral plate. */
+/* The rules view (`.ed-dr`, `.ed-dr-*`): the rules and what the selection and the checked path come to.
+   The panes sit side by side where they fit, and stack in narrow views. */
+
+.ed-data:has(> .ed-dr) {
+	container: ed-rules / inline-size;
+}
 
 @scope (.ed-dr) {
 	:scope {
@@ -162,11 +165,10 @@
 	/* a section's title: the comment above its rules */
 	.ed-dr-sec {
 		display: flex;
-		align-items: center;
+		align-items: baseline;
 		gap: 7px;
-		height: 28px;
 		margin-top: 6px;
-		padding-left: 52px;
+		padding: 6px 0 6px 52px;
 		font-weight: 550;
 		color: var(--t2);
 		&:first-child {
@@ -175,6 +177,9 @@
 		.m {
 			font-weight: 400;
 			color: var(--t3);
+		}
+		.t {
+			overflow-wrap: anywhere;
 		}
 		.ed-dr-in {
 			font-family: var(--sans);
@@ -520,7 +525,7 @@
 		}
 	}
 
-	/* the right pane */
+	/* the matches or attributes of the selected rule */
 	.ed-dr-side {
 		flex: 0 0 38%;
 		min-width: 280px;
@@ -531,6 +536,31 @@
 		scrollbar-width: thin;
 		box-shadow: inset 1px 0 0 var(--l1);
 	}
+
+	@container ed-rules (width < 600px) {
+		:scope {
+			flex-direction: column;
+		}
+		.ed-dr-main {
+			flex: 0 1 auto;
+			min-height: 0;
+			max-height: 50%;
+			overflow-y: auto;
+			scrollbar-width: thin;
+		}
+		.ed-dr-list {
+			flex: none;
+			overflow: visible;
+		}
+		.ed-dr-side {
+			flex: 1 1 0;
+			min-width: 0;
+			max-width: none;
+			min-height: 0;
+			box-shadow: inset 0 1px 0 var(--l1);
+		}
+	}
+
 	.ed-dr-side-top:empty {
 		display: none;
 	}

@@ -276,6 +276,17 @@ tern.chrome.tab_item({
 	end,
 })
 
+tern.chrome.session_item({
+	id = "greet",
+	title = function(info)
+		return `Say hello to {info.session.name}`
+	end,
+	icon = "wave",
+	run = function(info, cx)
+		cx:toast("info", "Hello " .. info.session.name)
+	end,
+})
+
 tern.files.button({
 	id = "greet",
 	title = "Hello files",

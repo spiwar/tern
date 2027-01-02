@@ -84,13 +84,17 @@ fn opens(id: &str, n: usize) -> Vec<Value> {
 #[test]
 fn a_swipe_opens_the_question_beside_the_open_one() {
 	let mut pane = phone(card(1, &[]));
-	swipe(&mut pane, "ask", LEFT);
-	assert_eq!(pane.events(), opens("q2", 2));
-	swipe(&mut pane, "ask", RIGHT);
-	assert_eq!(pane.events(), opens("q0", 0));
-	// Over a folded question too, whose tap it is not.
-	swipe(&mut pane, "q0", LEFT);
-	assert_eq!(pane.events(), opens("q2", 2));
+	for plain in [false, true] {
+		pane.plain_ask = plain;
+		pane.sync();
+		swipe(&mut pane, "ask", LEFT);
+		assert_eq!(pane.events(), opens("q2", 2));
+		swipe(&mut pane, "ask", RIGHT);
+		assert_eq!(pane.events(), opens("q0", 0));
+		// Over a folded question too, whose tap it is not.
+		swipe(&mut pane, "q0", LEFT);
+		assert_eq!(pane.events(), opens("q2", 2));
+	}
 }
 
 #[test]
@@ -335,6 +339,94 @@ fn the_card_deck_still_answers_by_swipe() {
 	swipe(&mut pane, "copy", LEFT);
 	pane.pass(FLOWN_MS);
 	assert_eq!(pane.events(), [json!({"ev": "action", "sf": "s1", "id": "top", "act": "no"})]);
+}
+
+/// An omp deck, with custom answer labels, a following question and its footer.
+fn verdicts() -> Value {
+	let buttons: Vec<_> = [
+		("undo", "↺", "Back  ↓"),
+		("no", "✕", "Leave it  ←"),
+		("note", "✎", "Note  ↑"),
+		("yes", "♥", "Fix it  →"),
+		("skip", "↑", "Skip  S"),
+	]
+	.into_iter()
+	.map(|(id, text, title)| {
+		json!({"id": id, "k": "button", "p": {"role": "omp.btn", "text": text,
+			"title": title, "actions": {"click": id}}})
+	})
+	.collect();
+	json!({"id":"ask", "k":"col", "p":{"role":"omp.ask.card"}, "c":[
+		{"id":"body", "k":"col", "p":{"role":"omp.ask.card.body"}, "c":[
+			{"id":"deck", "k":"col", "p":{"role":"omp.swipe.deck"}, "c":[
+				{"id":"next", "k":"col", "p":{"role":"omp.swipe.next"}, "c":[
+					{"id":"later", "k":"text", "p":{"text":"Change the default theme?"}},
+				]},
+				{"id":"top", "k":"col", "p":{"role":"omp.swipe.card",
+					"actions":{"swipe":{"left":"no", "right":"yes", "up":"skip"}}}, "c":[
+					{"id":"copy", "k":"text", "p":{"role":"omp.swipe.title", "text":"Fix the cache key?"}},
+				]},
+			]},
+			{"id":"buttons", "k":"row", "p":{"role":"omp.swipe.buttons"}, "c":buttons},
+		]},
+		{"id":"actions", "k":"row", "p":{"role":"omp.actions"}, "c":[
+			{"id":"send", "k":"button", "p":{"role":"omp.btn", "text":"Submit", "actions":{"click":"submit"}}},
+		]},
+	]})
+}
+
+#[test]
+fn plain_ask_buttons_keep_the_decks_labels_and_actions() {
+	for on_phone in [false, true] {
+		let mut pane = if on_phone {
+			phone(verdicts())
+		} else {
+			let mut pane = Pane::new();
+			pane.main(&[verdicts()]);
+			pane
+		};
+		let yes = pane.el("yes").unwrap();
+		assert_eq!(pane.app.ui.text_content(yes), "♥");
+		pane.plain_ask = true;
+		pane.sync();
+		assert!(!pane.app.ui.rect(pane.el("copy").unwrap()).raw().is_empty());
+		assert!(pane.app.ui.rect(pane.el("next").unwrap()).raw().is_empty());
+		for by in [LEFT, RIGHT, Vec2::new(0.0, -130.0)] {
+			swipe(&mut pane, "copy", by);
+			pane.pass(FLOWN_MS);
+			assert!(pane.events().is_empty(), "a plain question drag must not answer");
+		}
+		for (id, label, action) in [
+			("undo", "Back", "undo"),
+			("no", "Leave it", "no"),
+			("note", "Note", "note"),
+			("yes", "Fix it", "yes"),
+			("skip", "Skip", "skip"),
+			("send", "Submit", "submit"),
+		] {
+			let el = pane.el(id).unwrap();
+			assert_eq!(pane.app.ui.text_content(el), label);
+			pane.click_id(id);
+			assert_eq!(pane.events(), [json!({"ev":"action", "sf":"s1", "id":id, "act":action})]);
+		}
+
+		pane.plain_ask = false;
+		pane.sync();
+		assert_eq!(pane.app.ui.text_content(yes), "♥");
+	}
+}
+
+#[test]
+fn turning_off_swipe_cards_cancels_an_answer_that_has_not_been_sent() {
+	let mut pane = phone(verdicts());
+	swipe(&mut pane, "copy", RIGHT);
+	assert!(pane.events().is_empty(), "the throw is still in flight");
+	pane.plain_ask = true;
+	pane.sync();
+	pane.pass(FLOWN_MS);
+	assert!(pane.events().is_empty());
+	pane.click_id("no");
+	assert_eq!(pane.events(), [json!({"ev":"action", "sf":"s1", "id":"no", "act":"no"})]);
 }
 
 /// A deck in one of several questions: its card still passes over the ask

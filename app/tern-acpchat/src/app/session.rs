@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
 	Start,
-	agy::Selection,
+	agy::{self, Selection},
 	config::{choices, select_of},
 	model::{Entry, Tone},
 	osc,
@@ -896,6 +896,13 @@ impl App {
 		}
 		self.refresh_config_overlay();
 		self.report_session(ui, &id);
+		if replayed
+			&& self.agy()
+			&& let Some(home) = &self.home
+		{
+			self.session.past =
+				agy::history::read(home, &id.0, self.wake()).map(|records| (id.clone(), records));
+		}
 		self.session.id = Some(id);
 		self.sign_in.signed_out = false;
 		self.index_session(None);

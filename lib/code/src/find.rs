@@ -492,8 +492,9 @@ impl FindBar {
 		// replacement and its glyph buttons share one field. The clear button
 		// comes before them: it takes its room from the input as it appears, and
 		// no toggle moves.
+		let modes = ui!(retain doc, query_field.root => <div class="find-modes"/>);
 		for toggle in [case, word, regex, within] {
-			doc.insert_before(query_field.root, toggle, None);
+			doc.insert_before(modes, toggle, None);
 		}
 		doc.insert_before(replace_row, rep_field, Some(replace));
 		for node in [replace, one, all] {

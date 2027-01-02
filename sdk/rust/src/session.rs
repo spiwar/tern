@@ -1160,6 +1160,12 @@ impl<M> Session<M> {
 				for state in &mut self.surfaces {
 					if g.ids.contains(&state.id) && g.sf.as_ref().is_none_or(|sf| *sf == state.id) {
 						state.open = false;
+						// Unlike close with keep, gone leaves no view to adopt.
+						state.sent = Doc::new();
+						state.seq = 0;
+						state.pending = None;
+						state.queued = Vec::new();
+						state.rendered = Rendered::default();
 					}
 				}
 			},

@@ -99,7 +99,7 @@ Every registering member (`tern.command`, `tern.bind`, `tern.override`,
 `tern.css`, `tern.on`, `tern.carly.export`, `tern.carly.context`) may be
 called while the entry loads or later, from any handler. Registrations made
 during a call take effect when the call returns: the palette rows, the
-keymap's plugin layer, tab menu items, the Files pane's and git blocks' entries and the
+keymap's plugin layer, tab and session menu items, the Files pane's and git blocks' entries and the
 formatters are read again, and new sheets are installed. A reload drops them
 all with the VM and runs the entry again.
 
@@ -877,7 +877,7 @@ tern.chrome.tab_item: (def: TabItemDef) -> ()
 
 type TabItemDef = {
 	id: string,
-	title: string,
+	title: string | ((info: TabMenuInfo) -> string),
 	icon: string?,
 	available: ((info: TabMenuInfo) -> boolean)?,
 	run: (info: TabMenuInfo, cx: WindowCx) -> (),
@@ -891,8 +891,11 @@ type TabMenuInfo = {
 ```
 
 Adds an item after Tern's own in the tab strip and sidebar context menus,
-in plugin order. Overview cards, sessions and hosts have separate menus.
-`title` labels the row. `id` and `icon` work as for
+in plugin order. Sessions have [their own](#ternchromesession_item); overview
+cards and hosts have separate menus. `title` labels the row; a function is
+asked for the label each time the menu opens, as `available` is (hook
+`title chrome.tab_item <id>`, 4 ms), and hides the item when it fails or
+returns no string. `id` and `icon` work as for
 [`tern.files.button`](#ternfilesbutton). Registering the same `id` again
 replaces the row in place. This does not add a command to the palette.
 
@@ -916,6 +919,52 @@ focused pane. A hook error shows a toast; exceeding the budget also
 Raises ``tern.chrome.tab_item: bad id `<id>` (letters, digits, `_` and `-`)``
 or a conversion error for invalid fields.
 [Example: copy the selected tab names](../guides/chrome.md#tab-menu-items).
+
+## `tern.chrome.session_item`
+
+```lua
+tern.chrome.session_item: (def: SessionItemDef) -> ()
+
+type SessionItemDef = {
+	id: string,
+	title: string | ((info: SessionMenuInfo) -> string),
+	icon: string?,
+	available: ((info: SessionMenuInfo) -> boolean)?,
+	run: (info: SessionMenuInfo, cx: WindowCx) -> (),
+}
+
+type SessionMenuInfo = {
+	session: SessionInfo,
+	host: string,
+}
+```
+
+Adds an item after Tern's own in a session's context menu, in plugin order:
+the menu of its sidebar heading and of the tab strip's session button, and
+**Session** in the menu of a tab in the strip. A phone's session actions
+don't show it.
+
+`info.session` is the session the user pressed, **not** necessarily the
+current one, as [`cx.session:sessions()`](#session-cx) lists it: `id`, `name`,
+`color`, `current`, `locked` and its `tabs`' ids in order. `host` is its
+host's display name.
+
+The fields work as for [`tern.chrome.tab_item`](#ternchrometab_item), with
+hooks `available chrome.session_item <id>`, `title chrome.session_item <id>`
+and `chrome.session_item <id>`. Choosing the item doesn't switch sessions. A
+click is ignored if the plugin unloaded or replaced the item, or if the
+session closed.
+
+```lua
+tern.chrome.session_item({
+	id = "copy-name",
+	title = "Copy session name",
+	icon = "copy",
+	run = function(info, cx)
+		cx:copy(info.session.name)
+	end,
+})
+```
 
 ## `tern.files.button`
 

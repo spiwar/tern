@@ -27,7 +27,11 @@
 mod light;
 mod results;
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+	cell::RefCell,
+	path::{Path, PathBuf},
+	rc::Rc,
+};
 
 pub(super) use light::{Landed, Light};
 use results::{At, Results, Row, snippet};
@@ -1020,13 +1024,6 @@ fn row_button(doc: &mut Document, ev: &mut Event, key: u64, how: How) {
 	doc.emit(ev.current, Act::Row { key, how });
 }
 
-/// The icon of a file row.
-fn file_icon(path: &str) -> Icon {
-	stencil_code::Kind::guess(std::path::Path::new(path))
-		.icon()
-		.into()
-}
-
 /// Redraws the overlay from the fields and the results.
 fn render(app: &mut Tern) {
 	if let Some(nodes) = app.search.nodes {
@@ -1203,7 +1200,7 @@ fn show_rows(ui: &mut Document, list: NodeId, search: &Search) {
 					aria-expanded={if group.collapsed { "false" } else { "true" }}
 					aria-selected={if selected == Some(index) { "true" } else { "false" }}
 					on:click={move |doc, ev| clicked(doc, ev, key)}>
-					<span class="ps-file-ic" aria-hidden="true"><i:{file_icon(&group.path)}/></span>
+					<span class="ps-file-ic" aria-hidden="true"><i:{Icon::from(stencil_icons::Icon::for_path(Path::new(&group.path)))}/></span>
 					<span class="ps-name">{group.path.rsplit('/').next().unwrap_or(&group.path)}</span>
 					<span class="ps-dir">{group.path.rsplit_once('/').map_or("", |(dir, _)| dir)}</span>
 					<span class="ps-count">{group.matches}</span>

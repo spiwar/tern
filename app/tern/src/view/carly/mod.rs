@@ -2587,8 +2587,8 @@ while IFS= read -r line; do
 			fi ;;
 		*) reply "$id" "Hello" " there" ;;
 		esac ;;
-	*'"type":"get_messages"'*)
-		echo "{\"id\":\"$id\",\"type\":\"response\",\"command\":\"get_messages\",\"success\":true,\"data\":{\"messages\":[]}}" ;;
+	*'"type":"get_messages_page"'*)
+		echo "{\"id\":\"$id\",\"type\":\"response\",\"command\":\"get_messages_page\",\"success\":true,\"data\":{\"messages\":[]}}" ;;
 	*'"type":"new_session"'*)
 		echo "{\"id\":\"$id\",\"type\":\"response\",\"command\":\"new_session\",\"success\":true,\"data\":{\"cancelled\":false}}" ;;
 	esac

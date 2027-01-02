@@ -35775,6 +35775,15 @@ vi = "Tác nhân"
 zh-Hans = "智能体"
 zh-Hant = "智慧代理"
 
+[core.palette.clear_recent]
+en = "Clear Recent"
+
+[core.palette.remove_from_recent]
+en = "Remove “{name}” from Recent"
+
+[core.palette.remove_from_recent_key]
+en = "Remove from Recent  {chord}"
+
 [core.palette_group.recent]
 en = "Recent"
 ar = "الأخيرة"

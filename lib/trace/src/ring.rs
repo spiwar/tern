@@ -10,10 +10,11 @@ use std::{
 	collections::VecDeque,
 	fmt::Write as _,
 	sync::atomic::{AtomicU64, Ordering},
-	time::Duration,
+	thread,
+	time::{Duration, Instant},
 };
 
-use parking_lot::Mutex;
+use stencil_thread::{PriorityMutex, PriorityMutexGuard};
 use tracing::{
 	Event, Level, Subscriber,
 	field::{Field, Visit},
@@ -74,8 +75,9 @@ impl Ring {
 	}
 }
 
-/// The process's ring.
-static RING: Mutex<Ring> = Mutex::new(Ring::new());
+/// The process's ring. Every thread that logs takes it, the UI thread and
+/// background ones alike, so a waiter lends the holder its priority.
+static RING: PriorityMutex<Ring> = PriorityMutex::new(Ring::new());
 
 /// [`Ring::last`] without the lock: what [`last`] reads.
 static LAST: AtomicU64 = AtomicU64::new(0);
@@ -100,8 +102,23 @@ pub fn last() -> u64 {
 /// (a crash report's log); `None` when the ring stays locked for `wait` (a
 /// panic of the thread holding it).
 pub(crate) fn tail(max: usize, wait: Duration) -> Option<String> {
-	let ring = RING.try_lock_for(wait)?;
+	let ring = lock_within(wait)?;
 	Some(lines(&ring.records, max, &jiff::tz::TimeZone::system(), std::process::id()))
+}
+
+/// Locks the ring, giving up after `wait`. [`PriorityMutex`] has no timed
+/// lock, so this asks again every millisecond.
+fn lock_within(wait: Duration) -> Option<PriorityMutexGuard<'static, Ring>> {
+	let start = Instant::now();
+	loop {
+		if let Some(ring) = RING.try_lock() {
+			return Some(ring);
+		}
+		if start.elapsed() >= wait {
+			return None;
+		}
+		thread::sleep(Duration::from_millis(1));
+	}
 }
 
 /// The newest of `records` as log lines (local time in `zone`, `pid`, level,
@@ -267,6 +284,14 @@ mod tests {
 		assert_eq!(r.message, "sheet x failed");
 		assert_eq!(r.fields, [("path", "a.css".to_owned()), ("count", "3".to_owned())]);
 		assert!(r.seq > before);
+	}
+
+	#[test]
+	fn the_tail_gives_up_on_a_ring_its_own_thread_holds() {
+		let held = RING.lock();
+		assert_eq!(tail(1024, Duration::from_millis(5)), None);
+		drop(held);
+		assert!(tail(1024, Duration::from_secs(60)).is_some());
 	}
 
 	#[test]

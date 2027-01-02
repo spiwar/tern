@@ -1634,6 +1634,36 @@ fn typing_a_query_moves_nothing_in_the_find_bar() {
 }
 
 #[test]
+fn find_keeps_the_query_and_controls_in_view_when_a_split_narrows() {
+	let (mut app, _) = app("what\nwhat\n", Layout::Block, 700.0, 300.0);
+	frame(&mut app, 0.0);
+	app.code
+		.run_chord(&mut app.ui, crate::keys::Chord::Find(true));
+	app.ui.handle_input(InputEvent::Text("what".into()));
+	frame(&mut app, 16.0);
+	let nodes = app.code.view(&app.ui).unwrap().search.find.nodes();
+	let controls = app
+		.ui
+		.query_all(".find-in, .find-button, .find-toggle, .find-count, .find-replace-button, .fld-x")
+		.expect("selector");
+	let mut now = 16.0;
+	for width in [311.0, 231.0, 180.0, 700.0] {
+		app.ui.set_viewport(width, 300.0, 1.0);
+		now += 500.0;
+		frame(&mut app, now);
+		let bar = app.ui.rect(nodes.root).raw();
+		let query = app.ui.rect(nodes.query).raw();
+		assert_eq!(app.ui.focused(), Some(nodes.query));
+		assert!(query.w >= 40.0, "{width}px split leaves only {}px for the query", query.w);
+		assert!(app.ui.rect(nodes.replace).raw().w >= 40.0, "Replace is clipped at {width}px");
+		for &control in &controls {
+			let rect = app.ui.rect(control).raw();
+			assert!(rect.w > 0.0 && bar.contains_rect(&rect), "{width}px: {rect:?} outside {bar:?}");
+		}
+	}
+}
+
+#[test]
 fn replace_goes_on_after_the_replacement_wherever_the_caret_is() {
 	let (mut app, _) = app("x foo foo", Layout::Block, 320.0, 200.0);
 	app.code

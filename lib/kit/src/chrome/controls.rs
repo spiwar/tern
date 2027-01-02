@@ -255,3 +255,57 @@ impl WindowControls {
 		false
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton};
+
+	use super::*;
+
+	#[test]
+	fn window_buttons_click_at_the_edge_but_not_across_buttons() {
+		let mut doc = Document::new();
+		crate::install(&mut doc, &[&crate::testing::GEIST]);
+		doc.set_viewport(1920.0, 1080.0, 2.0);
+		let mut controls = WindowControls::default();
+		controls.force(&mut doc, Controls::Buttons);
+		let errors = doc.add_sheet(
+			"flush-caption.css",
+			"html.csd div.csd-ctl {
+				position: fixed; top: 0; right: 0; height: 49px; gap: 0; margin: 0; display: flex;
+			}
+			html.csd div.csd-ctl > button.icon-btn { width: 46px; height: 49px; border-radius: 0; }",
+		);
+		assert!(errors.is_empty(), "{errors:?}");
+		let mut now = 1000.0;
+		doc.update(now);
+
+		let pointer = Pointer::MOUSE;
+		let button = PointerButton::Primary;
+		let mods = Modifiers::default();
+		let mut click = |[x, y]: [f32; 2], [to_x, to_y]: [f32; 2]| {
+			doc.handle_input(InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+			now += 16.0;
+			doc.update(now);
+			if [x, y] != [to_x, to_y] {
+				doc.handle_input(InputEvent::PointerMove { x: to_x, y: to_y, pointer, mods });
+			}
+			doc.handle_input(InputEvent::PointerUp { x: to_x, y: to_y, button, pointer, mods });
+			now += 16.0;
+			doc.update(now);
+			controls.action.take()
+		};
+		for (point, action) in [
+			([1827.5, 0.0], Action::Minimize),
+			([1873.5, 0.5], Action::Maximize),
+			([1919.5, 0.0], Action::Close),
+			([1919.5, 0.5], Action::Close),
+			([1919.5, 1.0], Action::Close),
+			([1900.0, 24.0], Action::Close),
+		] {
+			assert_eq!(click(point, point), Some(action), "{point:?}");
+		}
+		assert_eq!(click([1919.5, 0.0], [1873.5, 0.0]), None);
+		assert_eq!(click([1919.5, 0.0], [1919.5, 49.0]), None);
+	}
+}

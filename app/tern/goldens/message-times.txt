@@ -1,0 +1,36 @@
+# A message's time under a finger, on a large Android screen (a tablet): at rest the chat shows no
+# footers (message-times); a tap on a reply shows its line under it (message-times-tap), a tap on a
+# prompt that one's instead (message-times-tap-prompt). Then Settings › Agents › Chat › Message
+# times: Latest turn keeps the last prompt's and reply's lines on screen (message-times-latest),
+# Always every message's (message-times-always).
+size 1280 800 2
+phone
+phone large
+ready
+surface-play "goldens/fixtures/omp-scrollback.jsonl" until 34
+wait 1500
+shot message-times
+touch tap 1 237 514
+wait 800
+shot message-times-tap
+touch tap 1 1045 393
+wait 800
+shot message-times-tap-prompt
+touch tap 1 1045 393
+wait 500
+prefs search "Message times"
+wait 500
+click ".pf-seg[aria-label='Message times'] button:nth-child(2)"
+prefs close
+move 640 20
+wait 1000
+shot message-times-latest
+prefs search "Message times"
+wait 500
+click ".pf-seg[aria-label='Message times'] button:nth-child(3)"
+wait 200
+shot message-times-setting
+prefs close
+move 640 20
+wait 1000
+shot message-times-always

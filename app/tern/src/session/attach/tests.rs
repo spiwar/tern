@@ -336,6 +336,122 @@ fn a_sleeping_screen_kept_over_a_reconnect_asks_for_its_images_again() {
 	}
 }
 
+/// A sleeping pane coming into sight is rebuilt on the window's thread, which
+/// must not wait for the disk the images it names are cached on.
+#[cfg(all(unix, desktop))]
+#[test]
+fn a_sleeping_pane_comes_into_sight_while_its_image_cache_stalls() {
+	use std::{fs, process::Command, time::Duration};
+
+	use sha2::{Digest as _, Sha256};
+	use stencil_term::{Config, Screen, SurfaceEnv};
+
+	use crate::daemon::{
+		client,
+		identity::Identity,
+		wire::{Reply, VERSION},
+	};
+
+	let name = |bytes: &[u8]| stencil_encoding::hex::encode(&Sha256::digest(bytes));
+	let dir = crate::profile::blob_cache().unwrap();
+	fs::create_dir_all(&dir).unwrap();
+	let png = b"\x89PNG\r\n\x1a\n in a sleeping pane";
+	let cached = name(png);
+	fs::write(dir.join(&cached), png).unwrap();
+	// Opening a FIFO nobody writes to waits, as a stalled disk does.
+	let stalled = name(format!("a stalled read of {}", std::process::id()).as_bytes());
+	let fifo = dir.join(&stalled);
+	let _ = fs::remove_file(&fifo);
+	assert!(
+		Command::new("mkfifo")
+			.arg(&fifo)
+			.status()
+			.unwrap()
+			.success()
+	);
+
+	let (client, _sent) = client::recording(VERSION, None);
+	let mut session = Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+	session.attach(client.clone(), Welcome {
+		ids:      1,
+		layout:   None,
+		identity: Identity::local(),
+		conn:     1,
+		build:    None,
+		version:  VERSION,
+		plugins:  None,
+		window:   Some(String::new()),
+	});
+	session.set_wake(stencil_thread::Wake::Noop);
+	let id = session.focus_id().unwrap();
+
+	let mut screen = Screen::with_config(20, 4, Config { surfaces: true, ..Config::default() });
+	screen.set_surface_env(SurfaceEnv { enabled: true, ..SurfaceEnv::default() });
+	let image = |node: &str, blob: &str| serde_json::json!(["add", node, "s1", null, {"id": node, "k": "image", "p": {"blob": blob}}]);
+	let frame = serde_json::json!({
+		"sf": "s1", "s": 0, "ops": [image("a", &stalled), image("b", &cached)],
+	});
+	screen.feed(format!("\x1b_tsp;o;{{\"id\":\"s1\"}}\x1b\\\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+	session.evict_hibernated_pane(id);
+	client.hear(Reply::Hibernated {
+		pane:             native(id),
+		snapshot:         1,
+		title:            String::new(),
+		cwd:              String::new(),
+		cols:             20,
+		rows:             4,
+		omp_session_file: None,
+		keep_awake:       false,
+		header:           Bytes::new(),
+		tail_screen:      Bytes::from(screen.save()),
+		tail_chunks:      0,
+		loaded_chunks:    Vec::new(),
+		wake_error:       None,
+		instance:         0,
+		history_lines:    0,
+	});
+
+	// The disk answers once the pane is back, or after a while when the
+	// pane waits for it.
+	let (back, came_back) = flume::bounded(1);
+	let disk = stencil_thread::Builder::new("test-stalled-disk", stencil_thread::Qos::User)
+		.spawn(move || {
+			let in_time = came_back.recv_timeout(Duration::from_secs(5)).is_ok();
+			// Open both ways, it lets every reader in without waiting for one.
+			let answers = fs::OpenOptions::new().read(true).write(true).open(&fifo);
+			while came_back.recv().is_ok() {}
+			drop(answers.unwrap());
+			fs::remove_file(&fifo).unwrap();
+			in_time
+		})
+		.unwrap();
+	session.apply_daemon();
+	session.evict_hibernated_pane(id);
+	session.hydrate_hibernated_pane(id);
+	let rebuilt = session
+		.pane(id)
+		.unwrap()
+		.term
+		.as_ref()
+		.is_some_and(|term| term.screen().surfaces().iter().len() == 1);
+	back.send(()).unwrap();
+
+	let deadline = Instant::now() + Duration::from_secs(10);
+	let drawn = |session: &Session| {
+		let term = session.pane(id).unwrap().term.as_ref().unwrap();
+		term.screen().surfaces().blob(&cached).is_some()
+	};
+	while !drawn(&session) && Instant::now() < deadline {
+		session.poll();
+		session.release_screens();
+		std::thread::sleep(Duration::from_millis(1));
+	}
+	drop(back);
+	assert!(disk.join().unwrap(), "coming into sight waited for the disk");
+	assert!(rebuilt);
+	assert!(drawn(&session), "the image behind the stalled one shows");
+}
+
 /// A sleeping program's caption goes to its daemon behind the picture, as
 /// input any daemon passes on, and as an ordinary paste to a program that
 /// takes no bracketed ones.

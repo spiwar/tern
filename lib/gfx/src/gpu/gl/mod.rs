@@ -27,7 +27,7 @@
 //! list of commands, replayed by that thread at submission ([`replay`]).
 //! Only calls whose answer the GL makes wait for the thread: pipelines
 //! (except on llvmpipe, which links on first bind), readback, waits and a
-//! surface's setup.
+//! surface's first setup (later ones wait about a refresh: [`surface`]).
 //! Each drawable reserves a slot until the worker finishes swapping,
 //! so at most `latency + 1` frames are outstanding ([`surface`]).
 //! This does not bound the GPU's or compositor's own queues.

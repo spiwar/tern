@@ -312,7 +312,10 @@ impl ScopeRegistry {
 		id
 	}
 
-	fn acquire_roots(
+	/// Takes a reference to the scope of the elements matching a root
+	/// selector in `source`, for [`Self::release`] to give back. The roots
+	/// must match alike whatever the host or enclosing scope.
+	pub(super) fn acquire_roots(
 		&mut self,
 		source: Rc<[Selector]>,
 		compiled: &Rc<[CompiledSelector]>,
