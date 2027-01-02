@@ -165,6 +165,14 @@ struct Atom {
 	end:   u64,
 }
 
+#[derive(Clone, Copy)]
+struct EditEntry {
+	segment_duration: u64,
+	media_time:       i64,
+	rate_integer:     u16,
+	rate_fraction:    u16,
+}
+
 fn read_from<R: Read + Seek>(r: &mut R, track_id: u32) -> Option<Composition> {
 	let len = r.seek(SeekFrom::End(0)).ok()?;
 	r.seek(SeekFrom::Start(0)).ok()?;
@@ -204,6 +212,22 @@ fn read_from<R: Read + Seek>(r: &mut R, track_id: u32) -> Option<Composition> {
 	})?;
 	let trak = trak?;
 
+	let elst = match find_opt(r, &mut boxes, trak.start, trak.end, b"edts")? {
+		Some(edts) => match find_opt(r, &mut boxes, edts.start, edts.end, b"elst")? {
+			Some(elst_atom) => {
+				let entry = read_elst(r, elst_atom)?;
+				let mvhd = find_opt(r, &mut boxes, moov.start, moov.end, b"mvhd")??;
+				let movie_timescale = read_versioned_u32(r, mvhd)?;
+				if movie_timescale == 0 {
+					return None;
+				}
+				Some((entry, movie_timescale))
+			},
+			None => None,
+		},
+		None => None,
+	};
+
 	let mdia = find_opt(r, &mut boxes, trak.start, trak.end, b"mdia")??;
 	let mdhd = find_opt(r, &mut boxes, mdia.start, mdia.end, b"mdhd")??;
 	let timescale = read_versioned_u32(r, mdhd)?;
@@ -217,22 +241,21 @@ fn read_from<R: Read + Seek>(r: &mut R, track_id: u32) -> Option<Composition> {
 	if stts_v != 0 {
 		return None;
 	}
-	let ctts = match find_opt(r, &mut boxes, stbl.start, stbl.end, b"ctts")? {
-		Some(atom) => {
-			let (v, rows) = read_table(r, atom)?;
-			if v > 1 {
-				return None;
-			}
-			if v == 0 && rows.iter().any(|&(_, val)| val > i32::MAX as u32) {
-				return None;
-			}
-			Some((rows, v))
-		},
-		None => None,
-	};
+	let ctts_atom = find_opt(r, &mut boxes, stbl.start, stbl.end, b"ctts")??;
+	let (ctts_v, ctts) = read_table(r, ctts_atom)?;
+	if ctts_v > 1 {
+		return None;
+	}
+	if ctts_v == 0 && ctts.iter().any(|&(_, val)| val > i32::MAX as u32) {
+		return None;
+	}
 	let stsz_atom = find_opt(r, &mut boxes, stbl.start, stbl.end, b"stsz")??;
 	let stsz_count = read_stsz(r, stsz_atom)?;
-	build(&stts, ctts.as_ref().map(|(rows, v)| (rows.as_slice(), *v)), stsz_count, timescale)
+	let (mut composition, last_pts) = build(&stts, &ctts, ctts_v, stsz_count, timescale)?;
+	if let Some((entry, movie_timescale)) = elst {
+		composition.duration_ticks = validate_elst(&entry, &composition, movie_timescale, last_pts)?;
+	}
+	Some(composition)
 }
 
 fn scan<R: Read + Seek>(
@@ -388,12 +411,87 @@ fn read_stsz<R: Read + Seek>(r: &mut R, atom: Atom) -> Option<u32> {
 	Some(count)
 }
 
+fn read_elst<R: Read + Seek>(r: &mut R, atom: Atom) -> Option<EditEntry> {
+	if atom.start.checked_add(8)? > atom.end {
+		return None;
+	}
+	r.seek(SeekFrom::Start(atom.start)).ok()?;
+	let mut h = [0u8; 8];
+	r.read_exact(&mut h).ok()?;
+	let version = h[0];
+	if version > 1 {
+		return None;
+	}
+	let count = u32::from_be_bytes(h[4..8].try_into().ok()?);
+	if count != 1 {
+		return None;
+	}
+	let entry_size = if version == 0 { 12u64 } else { 20u64 };
+	if atom.end.checked_sub(atom.start)? != 8 + entry_size {
+		return None;
+	}
+	let segment_duration = if version == 0 {
+		let mut b = [0u8; 4];
+		r.read_exact(&mut b).ok()?;
+		u64::from(u32::from_be_bytes(b))
+	} else {
+		let mut b = [0u8; 8];
+		r.read_exact(&mut b).ok()?;
+		u64::from_be_bytes(b)
+	};
+	let media_time = if version == 0 {
+		let mut b = [0u8; 4];
+		r.read_exact(&mut b).ok()?;
+		i64::from(i32::from_be_bytes(b))
+	} else {
+		let mut b = [0u8; 8];
+		r.read_exact(&mut b).ok()?;
+		i64::from_be_bytes(b)
+	};
+	let mut rate = [0u8; 4];
+	r.read_exact(&mut rate).ok()?;
+	let rate_integer = u16::from_be_bytes(rate[..2].try_into().ok()?);
+	let rate_fraction = u16::from_be_bytes(rate[2..].try_into().ok()?);
+	Some(EditEntry { segment_duration, media_time, rate_integer, rate_fraction })
+}
+
+fn validate_elst(
+	entry: &EditEntry,
+	composition: &Composition,
+	movie_timescale: u32,
+	last_pts: i64,
+) -> Option<i64> {
+	if entry.rate_integer != 1 || entry.rate_fraction != 0 {
+		return None;
+	}
+	if entry.media_time < 0 || entry.media_time != composition.min_pts {
+		return None;
+	}
+	let denom = i128::from(composition.timescale);
+	let segment = i128::from(entry.segment_duration);
+	let matches_duration = |ticks: i64| {
+		let numer = i128::from(ticks) * i128::from(movie_timescale);
+		let ceil = (numer + denom - 1) / denom;
+		let nearest = (numer + denom / 2) / denom;
+		segment == ceil || segment == nearest
+	};
+	if matches_duration(composition.duration_ticks) {
+		return Some(composition.duration_ticks);
+	}
+	let final_delta = composition.runs.last()?.1;
+	(last_pts.checked_add(final_delta)? == composition.end_dts
+		&& segment * denom > i128::from(last_pts) * i128::from(movie_timescale)
+		&& matches_duration(composition.end_dts))
+	.then_some(composition.end_dts)
+}
+
 fn build(
 	stts: &[(u32, u32)],
-	ctts: Option<(&[(u32, u32)], u8)>,
+	ctts: &[(u32, u32)],
+	ctts_version: u8,
 	stsz_count: u32,
 	timescale: u32,
-) -> Option<Composition> {
+) -> Option<(Composition, i64)> {
 	if stts.is_empty() || timescale == 0 {
 		return None;
 	}
@@ -413,29 +511,30 @@ fn build(
 		return None;
 	}
 	let constant_delta = uniform.then_some(first_delta);
-	if let Some((entries, _)) = ctts {
-		if entries.is_empty() {
-			return None;
-		}
-		let sum = entries.iter().try_fold(0u64, |acc, &(c, _)| {
-			if c == 0 {
-				None
-			} else {
-				acc.checked_add(u64::from(c))
-			}
-		})?;
-		if sum != total {
-			return None;
-		}
+	if ctts.is_empty() {
+		return None;
 	}
-	let (runs, end_dts, min_pts, duration_ticks) = build_runs(stts, ctts)?;
-	Some(Composition { runs, end_dts, min_pts, duration_ticks, timescale, constant_delta })
+	let sum = ctts.iter().try_fold(0u64, |acc, &(c, _)| {
+		if c == 0 {
+			None
+		} else {
+			acc.checked_add(u64::from(c))
+		}
+	})?;
+	if sum != total {
+		return None;
+	}
+	let (runs, end_dts, min_pts, duration_ticks, last_pts) = build_runs(stts, ctts, ctts_version)?;
+	let composition =
+		Composition { runs, end_dts, min_pts, duration_ticks, timescale, constant_delta };
+	Some((composition, last_pts))
 }
 
 fn build_runs(
 	stts: &[(u32, u32)],
-	ctts: Option<(&[(u32, u32)], u8)>,
-) -> Option<(Vec<(i64, i64, i64)>, i64, i64, i64)> {
+	ctts: &[(u32, u32)],
+	ctts_version: u8,
+) -> Option<(Vec<(i64, i64, i64)>, i64, i64, i64, i64)> {
 	let mut runs = Vec::new();
 	let mut min_pts = i64::MAX;
 	let mut max_final_pts = i64::MIN;
@@ -444,23 +543,18 @@ fn build_runs(
 	let mut dts = 0i64;
 	let (mut si, mut ci) = (0usize, 0usize);
 	let mut sr = u64::from(stts[0].0);
-	let mut cr = ctts.map_or(u64::MAX, |(e, _)| u64::from(e[0].0));
+	let mut cr = u64::from(ctts[0].0);
 	loop {
 		let step = sr.min(cr);
 		if step == 0 {
 			return None;
 		}
 		let delta = i64::from(stts[si].1);
-		let offset = match ctts {
-			Some((e, v)) => {
-				let val = e[ci].1;
-				if v == 0 {
-					i64::from(val)
-				} else {
-					i64::from(val as i32)
-				}
-			},
-			None => 0,
+		let val = ctts[ci].1;
+		let offset = if ctts_version == 0 {
+			i64::from(val)
+		} else {
+			i64::from(val as i32)
 		};
 		if !runs
 			.last()
@@ -493,11 +587,10 @@ fn build_runs(
 		}
 		if cr == 0 {
 			ci += 1;
-			match ctts {
-				Some((e, _)) if ci >= e.len() => break,
-				Some((e, _)) => cr = u64::from(e[ci].0),
-				None => cr = u64::MAX,
+			if ci >= ctts.len() {
+				break;
 			}
+			cr = u64::from(ctts[ci].0);
 		}
 	}
 	if runs.is_empty() || min_pts == i64::MAX {
@@ -506,7 +599,7 @@ fn build_runs(
 	let duration_ticks = max_final_pts
 		.checked_add(max_final_delta)?
 		.checked_sub(min_pts)?;
-	Some((runs, dts, min_pts, duration_ticks))
+	Some((runs, dts, min_pts, duration_ticks, max_final_pts - min_pts))
 }
 
 #[cfg(test)]
