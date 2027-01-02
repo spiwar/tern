@@ -92,6 +92,8 @@ use std::sync::Arc;
 /// The system's layer under GL: EGL, or WGL on Windows.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use self::egl as platform;
+#[cfg(target_os = "android")]
+pub use self::egl::Offscreen;
 #[cfg(target_os = "linux")]
 pub(crate) use self::info::names_vendor;
 pub use self::resources::{

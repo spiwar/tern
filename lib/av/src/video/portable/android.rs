@@ -2,7 +2,12 @@
 //! Sample opaque vendor surfaces on the GPU; use validated YUV planes
 //! elsewhere.
 
-use std::{collections::VecDeque, time::Duration};
+use std::{
+	cell::{Cell, RefCell},
+	collections::VecDeque,
+	rc::Rc,
+	time::Duration,
+};
 
 use ndk::{
 	media::{
@@ -47,10 +52,15 @@ impl From<AvError> for OpenError {
 	}
 }
 
-fn open_software(width: u32, height: u32, config: &avc::Config) -> Result<Session> {
+fn open_software(
+	width: u32,
+	height: u32,
+	config: &avc::Config,
+	gpu_cache: &mut Option<Rc<RefCell<gpu::Gpu>>>,
+) -> Result<Session> {
 	let mut retried = false;
 	loop {
-		match Session::open(width, height, config, true) {
+		match Session::open(width, height, config, true, gpu_cache) {
 			Ok(session) => return Ok(session),
 			Err(err) if err.reclaimed && !retried => {
 				retried = true;
@@ -61,8 +71,13 @@ fn open_software(width: u32, height: u32, config: &avc::Config) -> Result<Sessio
 	}
 }
 
-fn open_with_fallback(width: u32, height: u32, config: &avc::Config) -> Result<(Session, bool)> {
-	match Session::open(width, height, config, false) {
+fn open_with_fallback(
+	width: u32,
+	height: u32,
+	config: &avc::Config,
+	gpu_cache: &mut Option<Rc<RefCell<gpu::Gpu>>>,
+) -> Result<(Session, bool)> {
+	match Session::open(width, height, config, false, gpu_cache) {
 		Ok(session) => return Ok((session, false)),
 		Err(err) => {
 			tracing::warn!(
@@ -71,7 +86,13 @@ fn open_with_fallback(width: u32, height: u32, config: &avc::Config) -> Result<(
 			);
 		},
 	}
-	Ok((open_software(width, height, config)?, true))
+	Ok((open_software(width, height, config, gpu_cache)?, true))
+}
+
+struct Parked {
+	config: avc::Config,
+	data:   Box<[u8]>,
+	pts:    u64,
 }
 
 pub(super) struct Decoder {
@@ -82,7 +103,8 @@ pub(super) struct Decoder {
 	initial:         avc::Initial,
 	session:         Option<Session>,
 	override_config: Option<avc::Config>,
-	pending:         VecDeque<RgbaFrame>,
+	parked:          Option<Box<Parked>>,
+	gpu_cache:       Option<Rc<RefCell<gpu::Gpu>>>,
 }
 
 impl Decoder {
@@ -104,7 +126,8 @@ impl Decoder {
 			initial: avc::Initial::new(),
 			session: None,
 			override_config: None,
-			pending: VecDeque::new(),
+			parked: None,
+			gpu_cache: None,
 		};
 		decoder.open_session()?;
 		Ok(decoder)
@@ -112,7 +135,7 @@ impl Decoder {
 
 	pub fn reset(&mut self) -> Result<()> {
 		self.initial = avc::Initial::new();
-		self.pending.clear();
+		self.parked = None;
 		self.open_session()
 	}
 
@@ -123,11 +146,14 @@ impl Decoder {
 	fn open_session(&mut self) -> Result<()> {
 		self.session = None;
 		let (session, software) = if self.software {
-			(open_software(self.width, self.height, &self.config)?, true)
+			(open_software(self.width, self.height, &self.config, &mut self.gpu_cache)?, true)
 		} else {
-			open_with_fallback(self.width, self.height, &self.config)?
+			open_with_fallback(self.width, self.height, &self.config, &mut self.gpu_cache)?
 		};
 		self.software = software;
+		if software {
+			self.gpu_cache = None;
+		}
 		self.override_config = None;
 		self.session = Some(session);
 		Ok(())
@@ -155,64 +181,106 @@ impl Decoder {
 		base.replacement_tracked(data, crops)
 	}
 
-	pub fn decode_packet(&mut self, data: &[u8], pts_secs: f64) -> Result<Option<RgbaFrame>> {
+	pub fn decode_packet(&mut self, data: Box<[u8]>, pts_secs: f64) -> Result<Option<RgbaFrame>> {
 		let pts = (pts_secs * 1e6).round() as u64;
-		if let Some(config) = self.replacement(data) {
-			let (width, height) = self.dimensions(&config)?;
-			let drained = match self.session.as_mut() {
-				Some(session) => drain_old(session),
-				None => Ok(()),
-			};
-			if let Err(err) = drained {
-				if !self.can_recover() && !self.can_retry_software() {
-					return Err(err);
-				}
-				let frame = self.recover_software(&err)?;
-				if let Some(frame) = frame {
-					self.pending.push_back(frame);
-				}
-				if let Some(session) = self.session.as_mut() {
-					drain_old(session)?;
-					self.pending.extend(std::mem::take(&mut session.frames));
-				}
-			} else if let Some(session) = self.session.as_mut() {
-				self.pending.extend(std::mem::take(&mut session.frames));
-			}
-			drop(self.session.take());
-			let (next, software) = open_with_fallback(width, height, &config)?;
-			self.software = software;
-			self.session = Some(next);
-			self.override_config = Some(config);
-			self.initial = avc::Initial::new();
-			self.initial.push(data, pts);
-		} else {
-			self.initial.push(data, pts);
+		if let Some(config) = self.replacement(&data) {
+			self.dimensions(&config)?;
+			self.parked = Some(Box::new(Parked { config, data, pts }));
+			return self.resume_pending();
 		}
+		self.submit(&data, pts)
+	}
+
+	fn submit(&mut self, data: &[u8], pts: u64) -> Result<Option<RgbaFrame>> {
+		self.initial.push(data, pts);
 		let result = self
 			.session_mut()
 			.and_then(|session| session.decode_packet(data, pts));
 		match result {
-			Ok(frame) => self.return_frame(frame),
+			Ok(frame) => Ok(self.remember_frame(frame)),
 			Err(err) if self.can_recover() || self.can_retry_software() => {
 				let frame = self.recover_software(&err)?;
-				self.return_frame(frame)
+				Ok(self.remember_frame(frame))
 			},
 			Err(err) => Err(err),
 		}
 	}
 
+	pub(super) fn resume_pending(&mut self) -> Result<Option<RgbaFrame>> {
+		let Some(parked) = self.parked.take() else {
+			return Ok(None);
+		};
+		let drained = match self.session.as_mut() {
+			Some(session) => session.drain(),
+			None => Ok(None),
+		};
+		match drained {
+			Ok(Some(frame)) => {
+				self.parked = Some(parked);
+				Ok(self.remember_frame(Some(frame)))
+			},
+			Ok(None) => self.process_parked(parked),
+			Err(err) => {
+				if !self.can_recover() && !self.can_retry_software() {
+					return Err(err);
+				}
+				let frame = self.recover_software(&err)?;
+				if frame.is_some() {
+					self.parked = Some(parked);
+					return Ok(self.remember_frame(frame));
+				}
+				let drained = self.session_mut().and_then(|session| session.drain());
+				match drained {
+					Ok(Some(frame)) => {
+						self.parked = Some(parked);
+						Ok(self.remember_frame(Some(frame)))
+					},
+					Ok(None) => self.process_parked(parked),
+					Err(err) => Err(err),
+				}
+			},
+		}
+	}
+
+	fn process_parked(&mut self, parked: Box<Parked>) -> Result<Option<RgbaFrame>> {
+		let Parked { config, data, pts } = *parked;
+		let (width, height) = self.dimensions(&config)?;
+		drop(self.session.take());
+		let (next, software) = if self.software {
+			(open_software(width, height, &config, &mut self.gpu_cache)?, true)
+		} else {
+			open_with_fallback(width, height, &config, &mut self.gpu_cache)?
+		};
+		self.software = software;
+		if software {
+			self.gpu_cache = None;
+		}
+		self.session = Some(next);
+		self.override_config = Some(config);
+		self.initial = avc::Initial::new();
+		self.submit(&data, pts)
+	}
+
+	pub(super) fn needs_reopen(&self) -> bool {
+		!self.initial.is_active()
+			&& self
+				.session
+				.as_ref()
+				.is_some_and(|session| session.reclaimed.get())
+	}
+
 	pub fn drain(&mut self) -> Result<Option<RgbaFrame>> {
 		let result = self.session_mut().and_then(|session| session.drain());
 		match result {
-			Ok(frame) => self.return_frame(frame),
+			Ok(frame) => Ok(self.remember_frame(frame)),
 			Err(err) if self.can_recover() || self.can_retry_software() => {
 				let frame = self.recover_software(&err)?;
-				if frame.is_some() || !self.pending.is_empty() {
-					return self.return_frame(frame);
+				if frame.is_some() {
+					return Ok(self.remember_frame(frame));
 				}
 				let result = self.session_mut().and_then(|session| session.drain());
 				match result {
-					Ok(frame) => self.return_frame(frame),
+					Ok(frame) => Ok(self.remember_frame(frame)),
 					Err(err) => Err(err),
 				}
 			},
@@ -240,21 +308,11 @@ impl Decoder {
 				.is_some_and(|session| session.no_input)
 	}
 
-	fn remember_frame(&mut self, frame: &Option<RgbaFrame>) {
+	fn remember_frame(&mut self, frame: Option<RgbaFrame>) -> Option<RgbaFrame> {
 		if frame.is_some() {
 			self.initial.disable();
 		}
-	}
-
-	fn return_frame(&mut self, frame: Option<RgbaFrame>) -> Result<Option<RgbaFrame>> {
-		if let Some(delayed) = self.pending.pop_front() {
-			if let Some(frame) = frame {
-				self.session_mut()?.frames.push_front(frame);
-			}
-			return Ok(Some(delayed));
-		}
-		self.remember_frame(&frame);
-		Ok(frame)
+		frame
 	}
 
 	fn recover_software(&mut self, err: &AvError) -> Result<Option<RgbaFrame>> {
@@ -269,6 +327,7 @@ impl Decoder {
 			.ok_or_else(|| error("missing startup samples"))?;
 		self.session = None;
 		self.software = true;
+		self.gpu_cache = None;
 		let (config, width, height) = match &self.override_config {
 			Some(config) => {
 				let (width, height) = self.dimensions(config)?;
@@ -278,7 +337,7 @@ impl Decoder {
 		};
 		let mut retries = 0;
 		let mut next = loop {
-			let mut session = open_software(width, height, config)?;
+			let mut session = open_software(width, height, config, &mut self.gpu_cache)?;
 			match replay_initial(&mut session, &samples) {
 				Ok(()) => break session,
 				Err(err) if session.no_input && retries < MAX_STARTUP_RETRIES => {
@@ -297,17 +356,6 @@ impl Decoder {
 		self.session = Some(next);
 		Ok(frame)
 	}
-}
-
-fn drain_old(session: &mut Session) -> Result<()> {
-	if !session.input_seen {
-		return Ok(());
-	}
-	session.finish()?;
-	while !session.ended {
-		session.receive(WAIT)?;
-	}
-	Ok(())
 }
 
 fn replay_initial(session: &mut Session, samples: &[(Vec<u8>, u64)]) -> Result<()> {
@@ -339,6 +387,7 @@ struct Session {
 	ended:       bool,
 	input_seen:  bool,
 	no_input:    bool,
+	reclaimed:   Cell<bool>,
 	frames:      VecDeque<RgbaFrame>,
 	crops:       Option<avc::CropTracker>,
 }
@@ -349,6 +398,7 @@ impl Session {
 		height: u32,
 		config: &avc::Config,
 		software: bool,
+		gpu_cache: &mut Option<Rc<RefCell<gpu::Gpu>>>,
 	) -> std::result::Result<Self, OpenError> {
 		let codec = if software {
 			MediaCodec::from_codec_name("c2.android.avc.decoder")
@@ -378,7 +428,7 @@ impl Session {
 		if !config.pps.is_empty() {
 			format.set_buffer("csd-1", &config.pps);
 		}
-		let reader = Reader::new(surface_width, surface_height, private)?;
+		let reader = Reader::new(surface_width, surface_height, private, gpu_cache)?;
 		let window = reader.window()?;
 		// Drop the codec before its surface even if configure or start fails.
 		let mut codec = codec;
@@ -440,6 +490,7 @@ impl Session {
 			ended: false,
 			input_seen: false,
 			no_input: false,
+			reclaimed: Cell::new(false),
 			frames: VecDeque::new(),
 			crops: private.then(|| config.crop_tracker()),
 		})
@@ -462,6 +513,9 @@ impl Session {
 	}
 
 	fn drain(&mut self) -> Result<Option<RgbaFrame>> {
+		if !self.input_seen {
+			return Ok(None);
+		}
 		self.finish()?;
 		while !self.ended && self.frames.is_empty() {
 			self.receive(WAIT)?;
@@ -469,11 +523,18 @@ impl Session {
 		Ok(self.frames.pop_front())
 	}
 
+	fn codec_error(&self, err: MediaError) -> AvError {
+		if matches!(err, MediaError::CodecErrorReclaimed) {
+			self.reclaimed.set(true);
+		}
+		error(err)
+	}
+
 	fn wait<T>(&self, rx: &flume::Receiver<T>, timeout: Duration) -> Result<Option<T>> {
 		let start = std::time::Instant::now();
 		loop {
 			if let Ok(err) = self.errors.try_recv() {
-				return Err(error(err));
+				return Err(self.codec_error(err));
 			}
 			if let Ok(value) = rx.try_recv() {
 				return Ok(Some(value));
@@ -500,7 +561,7 @@ impl Session {
 					let err = self
 						.errors
 						.recv_timeout(Duration::from_millis(50))
-						.map_or_else(|_| error("input buffer unavailable"), |e| error(e));
+						.map_or_else(|_| error("input buffer unavailable"), |e| self.codec_error(e));
 					return Err(err);
 				};
 				let sample = avc::write_sample(data, self.length_size, buffer, self.crops.as_mut())
@@ -513,7 +574,7 @@ impl Session {
 				return self
 					.codec
 					.queue_input_buffer_by_index(index, 0, sample.len, pts, flags)
-					.map_err(error);
+					.map_err(|e| self.codec_error(e));
 			}
 			if start.elapsed() >= WAIT {
 				if !self.input_seen {
@@ -543,7 +604,7 @@ impl Session {
 					self
 						.codec
 						.release_output_buffer_by_index(index, render)
-						.map_err(error)?;
+						.map_err(|e| self.codec_error(e))?;
 					if render {
 						if self.frames.len() >= 32
 							|| self

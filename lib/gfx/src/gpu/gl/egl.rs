@@ -53,9 +53,15 @@ type SwapBuffersWithDamage = unsafe extern "system" fn(
 	egl::Int,
 ) -> egl::Boolean;
 
+struct DisplayEntry {
+	key:     usize,
+	users:   u32,
+	version: (i32, i32),
+}
+
 /// Initializations of each display, by its pointer: `eglTerminate` ends
 /// every user's display at once, so only the last one terminates it.
-static DISPLAYS: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
+static DISPLAYS: Mutex<Vec<DisplayEntry>> = Mutex::new(Vec::new());
 
 /// The window system a display presents to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -904,15 +910,16 @@ fn display(lib: &Instance, _: InstanceDesc, _: &str) -> Result<(egl::Display, Pl
 
 /// Initializes `display`, counting its users.
 fn initialize(lib: &Instance, display: egl::Display) -> Result<(i32, i32), String> {
+	let key = display.as_ptr() as usize;
+	let mut displays = DISPLAYS.lock();
+	if let Some(entry) = displays.iter_mut().find(|entry| entry.key == key) {
+		entry.users += 1;
+		return Ok(entry.version);
+	}
 	let version = lib
 		.initialize(display)
 		.map_err(|e| format!("eglInitialize: {e}"))?;
-	let key = display.as_ptr() as usize;
-	let mut displays = DISPLAYS.lock();
-	match displays.iter_mut().find(|(at, _)| *at == key) {
-		Some((_, users)) => *users += 1,
-		None => displays.push((key, 1)),
-	}
+	displays.push(DisplayEntry { key, users: 1, version });
 	Ok(version)
 }
 
@@ -920,11 +927,11 @@ fn initialize(lib: &Instance, display: egl::Display) -> Result<(i32, i32), Strin
 fn terminate(lib: &Instance, display: egl::Display) {
 	let key = display.as_ptr() as usize;
 	let mut displays = DISPLAYS.lock();
-	let Some(at) = displays.iter().position(|(at, _)| *at == key) else {
+	let Some(at) = displays.iter().position(|entry| entry.key == key) else {
 		return;
 	};
-	displays[at].1 -= 1;
-	if displays[at].1 == 0 {
+	displays[at].users -= 1;
+	if displays[at].users == 0 {
 		displays.swap_remove(at);
 		if let Err(e) = lib.terminate(display) {
 			tracing::warn!(error = %e, "eglTerminate failed");
@@ -1067,6 +1074,88 @@ impl Drop for Current {
 			let _ = egl.lib.destroy_surface(egl.handle, pbuffer);
 		}
 		let _ = egl.lib.release_thread();
+	}
+}
+
+#[cfg(target_os = "android")]
+impl Display {
+	fn create_offscreen_context(&mut self) -> Result<egl::Context, String> {
+		self
+			.lib
+			.bind_api(egl::OPENGL_ES_API)
+			.map_err(|e| format!("eglBindAPI: {e}"))?;
+		let attributes = [
+			egl::RENDERABLE_TYPE,
+			egl::OPENGL_ES3_BIT,
+			egl::SURFACE_TYPE,
+			egl::PBUFFER_BIT,
+			egl::NONE,
+		];
+		let config = self
+			.lib
+			.choose_first_config(self.handle, &attributes)
+			.map_err(|e| format!("eglChooseConfig: {e}"))?
+			.ok_or("no GLES 3 pbuffer configuration")?;
+		self.config = config;
+		self.surfaceless = false;
+		let context = self
+			.lib
+			.create_context(self.handle, config, None, &[egl::CONTEXT_CLIENT_VERSION, 3, egl::NONE])
+			.map_err(|e| format!("eglCreateContext: {e}"))?;
+		self.client = client_library(false);
+		Ok(context)
+	}
+}
+
+/// An offscreen OpenGL ES 3 context on Android's shared default display, bound
+/// to the calling thread, for hardware-buffer import outside the renderer.
+#[cfg(target_os = "android")]
+pub struct Offscreen {
+	current: Current,
+}
+
+#[cfg(target_os = "android")]
+impl Offscreen {
+	/// Makes an ES3 context current on the calling thread over the shared
+	/// display; errors on a prior current context, a missing ES3 pbuffer config,
+	/// or missing EGL image extensions.
+	pub fn open() -> Result<Self, String> {
+		// SAFETY: loading libEGL runs its initializers, which have no
+		// preconditions.
+		let lib = unsafe { Instance::load_required() }.map_err(|e| format!("no libEGL: {e}"))?;
+		if lib.get_current_context().is_some() {
+			return Err("an EGL context is already current on this thread".to_owned());
+		}
+		// SAFETY: the default display needs no native one.
+		let display =
+			unsafe { lib.get_display(egl::DEFAULT_DISPLAY) }.ok_or("no default EGL display")?;
+		let version = initialize(&lib, display)?;
+		let mut egl = Display::on(lib, display, version, Platform::Android, false);
+		for required in ["EGL_KHR_image_base", "EGL_ANDROID_image_native_buffer"] {
+			if !egl.has(required) {
+				return Err(format!("missing {required}"));
+			}
+		}
+		let context = egl.create_offscreen_context()?;
+		let current = Current::new(Arc::new(egl), context)?;
+		Ok(Self { current })
+	}
+
+	/// The address of GL or EGL function `name` (null where none); callable only
+	/// with this context current on this thread.
+	pub fn proc_address(&self, name: &CStr) -> *const c_void {
+		self.current.display().proc_address(name)
+	}
+
+	/// The display's raw handle for EGL calls via [`Self::proc_address`] entry
+	/// points; valid while this lives on its thread.
+	pub fn display(&self) -> egl::EGLDisplay {
+		self.current.display().handle.as_ptr()
+	}
+
+	/// The error of the last EGL call on the calling thread, for diagnostics.
+	pub fn last_error(&self) -> Option<egl::Error> {
+		self.current.display().lib.get_error()
 	}
 }
 

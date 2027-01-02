@@ -1,6 +1,8 @@
 use std::{
+	cell::RefCell,
 	ffi::c_void,
 	ptr::{self, NonNull},
+	rc::Rc,
 	sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -33,7 +35,7 @@ extern "C" fn image_available(context: *mut c_void, _: *mut ffi::AImageReader) {
 pub(super) struct Reader {
 	raw:                   NonNull<ffi::AImageReader>,
 	token:                 usize,
-	gpu:                   Option<Box<Gpu>>,
+	gpu:                   Option<Rc<RefCell<Gpu>>>,
 	logged:                bool,
 	pub(super) codec_crop: avc::CodecCrop,
 	pub(super) ready:      flume::Receiver<()>,
@@ -52,9 +54,17 @@ impl Drop for Reader {
 }
 
 impl Reader {
-	pub(super) fn new(width: u32, height: u32, private: bool) -> Result<Self> {
+	pub(super) fn new(
+		width: u32,
+		height: u32,
+		private: bool,
+		gpu_cache: &mut Option<Rc<RefCell<Gpu>>>,
+	) -> Result<Self> {
 		let gpu = if private {
-			Some(Box::new(Gpu::new()?))
+			if gpu_cache.is_none() {
+				*gpu_cache = Some(Rc::new(RefCell::new(Gpu::new()?)));
+			}
+			gpu_cache.clone()
 		} else {
 			None
 		};
@@ -130,14 +140,15 @@ impl Reader {
 		let mut crop = ffi::AImageCropRect { left: 0, top: 0, right: 0, bottom: 0 };
 		// SAFETY: image owns the acquired buffer and crop is writable.
 		check(unsafe { ffi::AImage_getCropRect(ptr, &mut crop) })?;
-		if let Some(gpu) = &mut self.gpu {
+		if let Some(gpu) = &self.gpu {
 			let mut buffer = ptr::null_mut();
 			// SAFETY: image is live and the out pointer is writable.
 			check(unsafe { ffi::AImage_getHardwareBuffer(ptr, &mut buffer) })?;
 			let buffer = NonNull::new(buffer).ok_or_else(|| error("missing hardware buffer"))?;
 			// SAFETY: image retains the borrowed buffer until synchronous readback
 			// ends.
-			let (width, height, pixels) = unsafe { gpu.read(buffer, crop, &self.codec_crop) }?;
+			let (width, height, pixels) =
+				unsafe { gpu.borrow_mut().read(buffer, crop, &self.codec_crop) }?;
 			if !self.logged {
 				tracing::info!(width, height, "Android AVC first GPU frame read back");
 				self.logged = true;

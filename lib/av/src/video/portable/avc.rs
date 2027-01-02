@@ -447,15 +447,7 @@ impl Config {
 		Some(Self { length_size, sps, pps, sets, active: None })
 	}
 
-	pub fn replacement(&self, data: &[u8]) -> Option<Self> {
-		self.replacement_inner(data, None)
-	}
-
 	pub fn replacement_tracked(&self, data: &[u8], tracker: &CropTracker) -> Option<Self> {
-		self.replacement_inner(data, Some(tracker))
-	}
-
-	fn replacement_inner(&self, data: &[u8], tracker: Option<&CropTracker>) -> Option<Self> {
 		let length_size = self.length_size;
 		let mut rest = data;
 		let mut sets = ParameterSets::default();
@@ -531,38 +523,26 @@ impl Config {
 			out.extend_from_slice(&START);
 			out.extend_from_slice(nal);
 		}
-		match tracker {
-			Some(tracker) => {
-				let (old_sps, old_sequences) = tracked_sets(
-					&self.sps,
-					&self.sets.sequences,
-					&tracker.sets.sequences,
-					&tracker.sequence_nals,
-					|nal| sps::sequence(nal).map(|(id, _)| id),
-				)?;
-				let (old_pps, old_pictures) = tracked_sets(
-					&self.pps,
-					&self.sets.pictures,
-					&tracker.sets.pictures,
-					&tracker.picture_nals,
-					|nal| sps::picture_ids(nal).map(|(id, _)| id),
-				)?;
-				retain_sets(&old_sps, &mut sps, &old_sequences, &mut sets.sequences, |nal| {
-					sps::sequence(nal).map(|(id, _)| id)
-				})?;
-				retain_sets(&old_pps, &mut pps, &old_pictures, &mut sets.pictures, |nal| {
-					sps::picture_ids(nal).map(|(id, _)| id)
-				})?;
-			},
-			None => {
-				retain_sets(&self.sps, &mut sps, &self.sets.sequences, &mut sets.sequences, |nal| {
-					sps::sequence(nal).map(|(id, _)| id)
-				})?;
-				retain_sets(&self.pps, &mut pps, &self.sets.pictures, &mut sets.pictures, |nal| {
-					sps::picture_ids(nal).map(|(id, _)| id)
-				})?;
-			},
-		}
+		let (old_sps, old_sequences) = tracked_sets(
+			&self.sps,
+			&self.sets.sequences,
+			&tracker.sets.sequences,
+			&tracker.sequence_nals,
+			|nal| sps::sequence(nal).map(|(id, _)| id),
+		)?;
+		let (old_pps, old_pictures) = tracked_sets(
+			&self.pps,
+			&self.sets.pictures,
+			&tracker.sets.pictures,
+			&tracker.picture_nals,
+			|nal| sps::picture_ids(nal).map(|(id, _)| id),
+		)?;
+		retain_sets(&old_sps, &mut sps, &old_sequences, &mut sets.sequences, |nal| {
+			sps::sequence(nal).map(|(id, _)| id)
+		})?;
+		retain_sets(&old_pps, &mut pps, &old_pictures, &mut sets.pictures, |nal| {
+			sps::picture_ids(nal).map(|(id, _)| id)
+		})?;
 		Some(Self { length_size, sps, pps, sets, active: Some(crop) })
 	}
 
@@ -984,6 +964,7 @@ mod tests {
 			0x2c, 0x8b,
 		])
 		.unwrap();
+		let tracker = config.crop_tracker();
 		let sps: &[u8] = &[
 			0, 28, 0x67, 0x64, 0, 0x16, 0xac, 0xb2, 0x01, 0x20, 0x7f, 0x89, 0x31, 0x4b, 0x80, 0x88, 0,
 			0, 3, 0, 8, 0, 0, 3, 1, 0, 0x78, 0xb1, 0x72, 0x40,
@@ -994,15 +975,15 @@ mod tests {
 		packet.extend_from_slice(sps);
 		packet.extend_from_slice(pps);
 		packet.extend_from_slice(idr);
-		let next = config.replacement(&packet).unwrap();
+		let next = config.replacement_tracked(&packet, &tracker).unwrap();
 		assert_eq!(next.length_size, 2);
 		assert_eq!(next.sps.strip_prefix(&START), Some(&sps[2..]));
 		assert_eq!(next.pps, config.pps);
 		assert_eq!(next.sets.slice_crop(&idr[2..]).unwrap().origin, (16, 8));
 		assert_eq!(next.sets.slice_crop(&[0x41, 0xb4]).unwrap().origin, (16, 8));
-		assert!(next.replacement(&packet).is_none());
+		assert!(next.replacement_tracked(&packet, &tracker).is_none());
 		packet[5] = 23;
-		assert!(next.replacement(&packet).is_none());
+		assert!(next.replacement_tracked(&packet, &tracker).is_none());
 
 		let mut without_pps = Vec::with_capacity(sps.len() + idr.len());
 		without_pps.extend_from_slice(sps);
@@ -1014,13 +995,13 @@ mod tests {
 			&packet[..packet.len() - idr.len()],
 			&packet[..packet.len() - 1],
 		] {
-			assert!(config.replacement(incomplete).is_none());
+			assert!(config.replacement_tracked(incomplete, &tracker).is_none());
 		}
 		let slice = sps.len() + pps.len() + 2;
 		packet[slice + 1] = 0xb4;
-		assert!(config.replacement(&packet).is_none());
+		assert!(config.replacement_tracked(&packet, &tracker).is_none());
 		packet[slice..].copy_from_slice(&[0x41, 0xb8]);
-		assert!(config.replacement(&packet).is_none());
+		assert!(config.replacement_tracked(&packet, &tracker).is_none());
 	}
 
 	#[test]
@@ -1220,9 +1201,6 @@ mod tests {
 			packet.extend_from_slice(&(nal.len() as u16).to_be_bytes());
 			packet.extend_from_slice(nal);
 		}
-		let stale = config.replacement(&packet).unwrap();
-		assert!(!stale.pps.windows(pps1.len()).any(|window| window == pps1));
-		assert!(stale.sets.slice_crop(&[0x41, 0xd0]).is_none());
 		let tracked = config.replacement_tracked(&packet, &tracker).unwrap();
 		let mut expected_sps = START.to_vec();
 		expected_sps.extend_from_slice(next_sps);
@@ -1250,6 +1228,7 @@ mod tests {
 		avcc.extend_from_slice(&[0, 6]);
 		avcc.extend_from_slice(pps);
 		let config = Config::parse(&avcc).unwrap();
+		let tracker = config.crop_tracker();
 		assert_eq!(config.active_dimensions(), Some((550, 480)));
 		assert_eq!(
 			Config::parse(&[1, 100, 0, 31, 0xfd, 0xe1, 0, 2, 103, 1, 1, 0, 1, 104])
@@ -1276,7 +1255,7 @@ mod tests {
 			packet.extend_from_slice(&(nal.len() as u16).to_be_bytes());
 			packet.extend_from_slice(nal);
 		}
-		let next = config.replacement(&packet).unwrap();
+		let next = config.replacement_tracked(&packet, &tracker).unwrap();
 		let dimensions = next.active_dimensions().unwrap();
 		assert_eq!(dimensions, (552, 480));
 		super::super::admit_dimensions(dimensions.0, dimensions.1).unwrap();

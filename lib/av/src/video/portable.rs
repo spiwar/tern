@@ -248,6 +248,17 @@ impl PortableStream {
 		}
 	}
 
+	#[cfg(target_os = "android")]
+	fn needs_reopen(&self) -> bool {
+		match self {
+			Self::Symphonia(s) => match &s.video_codec {
+				SymphoniaVideoCodec::Avc(avc) => avc.needs_reopen(),
+				_ => false,
+			},
+			Self::Avi(_) => false,
+		}
+	}
+
 	fn seek(&mut self, secs: f64) -> Result<Option<RgbaFrame>> {
 		match self {
 			Self::Avi(s) => s.seek(secs),
@@ -412,6 +423,8 @@ fn run_worker(
 	let mut pts_origin = first_pts;
 	let mut wall_origin = Instant::now();
 	let mut pending_cmd: Option<Cmd> = None;
+	#[cfg(target_os = "android")]
+	let mut reopen_required = false;
 
 	while !cmd_rx.is_disconnected() {
 		let cmd = if let Some(c) = pending_cmd.take() {
@@ -426,6 +439,19 @@ fn run_worker(
 		if let Some(cmd) = cmd {
 			match cmd {
 				Cmd::Play => {
+					#[cfg(target_os = "android")]
+					if reopen_required || stream.needs_reopen() {
+						reopen_required = true;
+						match reopen_avc(&mut stream, &shared, wake.as_ref(), &mut last_pts) {
+							Ok(fresh) => {
+								reopen_required = !fresh;
+							},
+							Err(err) => {
+								tracing::debug!(%err, last_pts, "portable video AVC reopen on play failed");
+								continue;
+							},
+						}
+					}
 					let was_ended = shared.lock().ended;
 					if was_ended {
 						stream.flush_audio();
@@ -473,10 +499,18 @@ fn run_worker(
 					match stream.seek(target) {
 						Ok(Some(frame)) => {
 							last_pts = frame.pts_secs;
+							#[cfg(target_os = "android")]
+							{
+								reopen_required = false;
+							}
 							publish_frame(&shared, frame, wake.as_ref());
 						},
 						Ok(None) => {
 							last_pts = target;
+							#[cfg(target_os = "android")]
+							{
+								reopen_required = false;
+							}
 							shared.lock().position_secs = target;
 							notify_wake(wake.as_ref());
 						},
@@ -498,10 +532,18 @@ fn run_worker(
 					match stream.step_frame(delta, last_pts) {
 						Ok(Some(frame)) => {
 							last_pts = frame.pts_secs;
+							#[cfg(target_os = "android")]
+							{
+								reopen_required = false;
+							}
 							shared.lock().ended = false;
 							publish_frame(&shared, frame, wake.as_ref());
 						},
 						Ok(None) => {
+							#[cfg(target_os = "android")]
+							{
+								reopen_required = false;
+							}
 							notify_wake(wake.as_ref());
 						},
 						Err(err) => {
@@ -558,6 +600,10 @@ fn run_worker(
 					}
 				}
 				last_pts = frame.pts_secs;
+				#[cfg(target_os = "android")]
+				{
+					reopen_required = false;
+				}
 				publish_frame(&shared, frame, wake.as_ref());
 			},
 			Ok(None) => {
@@ -587,6 +633,24 @@ fn run_worker(
 			},
 			Err(err) => {
 				tracing::debug!(%err, "portable video decode error");
+				#[cfg(target_os = "android")]
+				if stream.needs_reopen() && !reopen_required {
+					reopen_required = true;
+					match reopen_avc(&mut stream, &shared, wake.as_ref(), &mut last_pts) {
+						Ok(fresh) => {
+							if fresh {
+								reopen_required = false;
+							}
+							stream.resume_audio();
+							pts_origin = last_pts;
+							wall_origin = Instant::now();
+							continue;
+						},
+						Err(reopen_err) => {
+							tracing::debug!(%reopen_err, last_pts, "portable video AVC reopen failed");
+						},
+					}
+				}
 				playing = false;
 				shared.lock().playing = false;
 				notify_wake(wake.as_ref());
@@ -607,6 +671,46 @@ fn publish_frame(shared: &Arc<Mutex<SharedState>>, frame: RgbaFrame, wake: Optio
 	s.latest_frame = Some(frame);
 	drop(s);
 	notify_wake(wake);
+}
+
+#[cfg(target_os = "android")]
+fn reopen_avc(
+	stream: &mut PortableStream,
+	shared: &Arc<Mutex<SharedState>>,
+	wake: Option<&Wake>,
+	last_pts: &mut f64,
+) -> Result<bool> {
+	stream.flush_audio();
+	let first = stream.seek(*last_pts)?;
+	if let Some(frame) = avc_reclaim_frame(stream, first, *last_pts)?
+		&& frame.pts_secs > *last_pts
+	{
+		*last_pts = frame.pts_secs;
+		publish_frame(shared, frame, wake);
+		return Ok(true);
+	}
+	Ok(false)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn avc_reclaim_frame(
+	stream: &mut PortableStream,
+	mut candidate: Option<RgbaFrame>,
+	last_pts: f64,
+) -> Result<Option<RgbaFrame>> {
+	let mut remaining = avc::MAX_SEEK_SAMPLES;
+	while let Some(frame) = candidate {
+		if frame.pts_secs >= last_pts {
+			return Ok(Some(frame));
+		}
+		if remaining == 0 {
+			return Err(AvError::Decode("Android AVC reclaim exceeded seek limit".to_string()));
+		}
+		drop(frame);
+		remaining -= 1;
+		candidate = stream.next_video_frame(false, 0.0)?;
+	}
+	Ok(None)
 }
 
 // =================================================================================================
@@ -914,6 +1018,14 @@ impl SymphoniaVideoStream {
 	}
 
 	fn next_video_frame(&mut self, play_audio: bool, gain: f32) -> Result<Option<RgbaFrame>> {
+		#[cfg(target_os = "android")]
+		if let SymphoniaVideoCodec::Avc(avc) = &mut self.video_codec {
+			let pending = avc.resume_pending()?;
+			if let Some(frame) = pending {
+				self.frame_index += 1;
+				return Ok(Some(frame));
+			}
+		}
 		let format = self.format.as_mut().ok_or(AvError::NoVideoTrack)?;
 		loop {
 			let packet = match format.next_packet() {
@@ -970,7 +1082,7 @@ impl SymphoniaVideoStream {
 			let decoded = match &mut self.video_codec {
 				SymphoniaVideoCodec::Av1(av1) => av1.decode_packet(&packet.data, pts_secs)?,
 				#[cfg(target_os = "android")]
-				SymphoniaVideoCodec::Avc(avc) => avc.decode_packet(&packet.data, pts_secs)?,
+				SymphoniaVideoCodec::Avc(avc) => avc.decode_packet(packet.data, pts_secs)?,
 				SymphoniaVideoCodec::Mjpeg => Some(decode_jpeg_rgba(&packet.data, pts_secs)?),
 			};
 
@@ -2135,6 +2247,28 @@ mod tests {
 		)
 		.unwrap();
 		assert_eq!(&white10[0..4], &[255, 255, 255, 255]);
+	}
+
+	#[test]
+	fn avc_reclaim_skips_multiple_early_frames_and_stops_at_last_pts() {
+		let frames = vec![solid_jpeg(16, 16, Rgba8::new(240, 20, 20, 255)); 4];
+		let source =
+			MediaSource::bytes(synth_mjpeg_avi(16, 16, 128, &frames), Some("avi".to_string()));
+		let mut stream = open_portable_stream(&source, true).unwrap();
+		let first = stream.seek(0.0).unwrap();
+		let last_pts = 2.0 / 128.0;
+		let frame = avc_reclaim_frame(&mut stream, first, last_pts)
+			.unwrap()
+			.unwrap();
+		assert_eq!(frame.pts_secs, last_pts);
+		assert_eq!(
+			stream
+				.next_video_frame(false, 0.0)
+				.unwrap()
+				.unwrap()
+				.pts_secs,
+			3.0 / 128.0
+		);
 	}
 
 	#[test]

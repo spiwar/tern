@@ -186,6 +186,7 @@ mod tests {
 		avcc.extend_from_slice(pps0);
 		avcc.extend_from_slice(pps1);
 		let config = Config::parse(&avcc).unwrap();
+		let replacement_tracker = config.crop_tracker();
 		let sps: &[u8] = &[
 			0, 28, 0x67, 0x64, 0, 0x16, 0xac, 0xb2, 0x01, 0x20, 0x7f, 0x89, 0x31, 0x4b, 0x80, 0x88, 0,
 			0, 3, 0, 8, 0, 0, 3, 1, 0, 0x78, 0xb1, 0x72, 0x40,
@@ -194,7 +195,9 @@ mod tests {
 		packet.extend_from_slice(sps);
 		packet.extend_from_slice(pps0);
 		packet.extend_from_slice(&[0, 2, 0x65, 0xb8]);
-		let next = config.replacement(&packet).unwrap();
+		let next = config
+			.replacement_tracked(&packet, &replacement_tracker)
+			.unwrap();
 		assert_eq!(next.sps.strip_prefix(&START), Some(&sps[2..]));
 		assert_eq!(next.pps.len(), config.pps.len());
 		let mut unit = Vec::<u8>::with_capacity(START.len() + pps0.len() - 2);
