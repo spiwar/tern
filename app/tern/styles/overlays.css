@@ -205,6 +205,9 @@
 		margin-right: -4px;
 		opacity: 0;
 		transition: opacity 0.15s var(--ease);
+		&.tn-pl-recent {
+			opacity: 1;
+		}
 		.icon-btn {
 			width: 26px;
 			height: 26px;

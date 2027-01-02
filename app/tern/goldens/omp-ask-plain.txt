@@ -1,0 +1,27 @@
+# Turn off swipe cards while a yes/no ask is already open. The plain form
+# keeps the current question, its diagram and the program's answer buttons.
+size 1440 900
+ready
+surface-play "goldens/fixtures/omp-ask-swipe.jsonl" until s:1#49
+prefs agents
+prefs search "swipe cards"
+expect-node "[role=switch][aria-label='Swipe cards in ask forms'][aria-checked=true]"
+click "[role=switch][aria-label='Swipe cards in ask forms']"
+expect-node "[role=switch][aria-label='Swipe cards in ask forms'][aria-checked=false]"
+shot ask-setting-desktop
+prefs close
+expect-node "[data-role='omp.ask.deck.buttons']"
+shot ask-desktop
+size 390 844 3
+phone
+home-indicator 34
+wait 400
+shot ask-phone
+prefs agents
+prefs search "swipe cards"
+expect-node "[role=switch][aria-label='Swipe cards in ask forms'][aria-checked=false]"
+shot ask-setting-phone
+click "[role=switch][aria-label='Swipe cards in ask forms']"
+expect-node "[role=switch][aria-label='Swipe cards in ask forms'][aria-checked=true]"
+prefs close
+expect-node "[data-role='omp.swipe.card'].sf-swipe"

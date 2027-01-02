@@ -5,7 +5,8 @@
 //! half needs, on a thread that may wait: its entry, the modules it may
 //! `require`, its translation catalogs and its data directory. A
 //! [`Vm`](crate::vm::Vm) whose [`Owner::sources`](crate::vm::Owner::sources)
-//! has them loads from memory.
+//! has them loads from memory. [`Sources::compile`] spares that thread the
+//! compiler too.
 
 use std::{
 	collections::{BTreeMap, VecDeque},
@@ -13,6 +14,7 @@ use std::{
 	path::{self, Component, Path, PathBuf},
 };
 
+use mlua::chunk::Compiler;
 use stencil_hash::{HashMap, HashSet};
 use stencil_i18n::{CatalogEntries, Locale, tr};
 
@@ -32,7 +34,8 @@ pub struct Sources {
 	entry:   PathBuf,
 	/// Its translation catalogs.
 	locales: BTreeMap<Locale, CatalogEntries>,
-	/// The entry's and the modules' source.
+	/// The entry's and the modules' source, or the bytecode it compiled to
+	/// ([`Self::compile`]).
 	files:   HashMap<PathBuf, Vec<u8>>,
 	/// The directories modules were looked for in.
 	dirs:    HashSet<PathBuf>,
@@ -71,6 +74,19 @@ impl Sources {
 		Ok(sources)
 	}
 
+	/// Compiles every file to bytecode, so the VM's thread only loads it.
+	///
+	/// One that does not compile stays source: the VM reports the error when
+	/// it loads that file.
+	pub fn compile(&mut self) {
+		let compiler = Compiler::new();
+		for source in self.files.values_mut() {
+			if let Ok(bytecode) = compiler.compile(&*source) {
+				*source = bytecode;
+			}
+		}
+	}
+
 	/// The absolute path of the entry they were read for.
 	#[must_use]
 	pub fn entry(&self) -> &Path {
@@ -82,7 +98,7 @@ impl Sources {
 		mem::take(&mut self.locales)
 	}
 
-	/// The source of the file at normalized path `file`.
+	/// The source or bytecode of the file at normalized path `file`.
 	pub(crate) fn file(&self, file: &Path) -> Option<&[u8]> {
 		self.files.get(file).map(Vec::as_slice)
 	}

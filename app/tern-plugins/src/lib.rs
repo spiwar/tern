@@ -42,7 +42,7 @@
 //! | modules | targets |
 //! |---|---|
 //! | [`catalog`], [`glob`], [`effect`], [`lens`], [`widget`]'s types, [`TYPES`] | all, including `wasm32` (the web tab has no Lua) |
-//! | [`manifest`], [`sources`], [`vm`], [`api`], [`clock`], [`watch`] | not `wasm32`: desktop and iOS (window halves, interpreted) |
+//! | [`manifest`], [`sources`], [`vm`], [`api`], [`clock`], [`watch`] | not `wasm32`: desktop and iOS (window halves, always interpreted) |
 //! | [`host`], [`block`], `lens::HostLens` | not `wasm32`, not iOS (Luau native code on desktop) |
 //!
 //! # Example

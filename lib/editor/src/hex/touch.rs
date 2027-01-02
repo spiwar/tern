@@ -37,7 +37,7 @@ use stencil_ui::{
 	ui,
 };
 
-use super::{Bytes, HexHandle, HexView};
+use super::{ByteClass, Bytes, HexHandle, HexView};
 use crate::host::EditorAction;
 
 /// Bytes per row under a finger.
@@ -863,9 +863,21 @@ fn touch_row(
 		let at = start + i;
 		let picked = picked_byte == Some(at);
 		let tinted = sel.contains(&at);
+		let kind = ByteClass::of(b);
 		let cell = ui.create(Tag::Span);
+		let a = ui.create(Tag::Span);
 		ui.add_class(cell, "ed-hx-b");
-		ui.toggle_class(cell, "z", b == 0);
+		ui.add_class(a, "ed-hx-a");
+		let class = match kind {
+			ByteClass::Null => Some("hx-null"),
+			ByteClass::Control => Some("hx-control"),
+			ByteClass::High => Some("hx-high"),
+			ByteClass::Printable => None,
+		};
+		if let Some(class) = class {
+			ui.add_class(cell, class);
+			ui.add_class(a, class);
+		}
 		ui.toggle_class(cell, "half", i == ROW / 2);
 		ui.toggle_class(cell, "sel", tinted && !picked);
 		ui.toggle_class(cell, "on", picked);
@@ -874,16 +886,9 @@ fn touch_row(
 		ui.append_text(cell, buf);
 		ui.set_state(cell, Hit::Byte(at));
 		ui.append(el, cell);
-		let a = ui.create(Tag::Span);
-		ui.add_class(a, "ed-hx-a");
-		ui.toggle_class(a, "dot", !(0x20..0x7f).contains(&b));
 		ui.toggle_class(a, "sel", tinted || picked);
 		buf.clear();
-		buf.push(if (0x20..0x7f).contains(&b) {
-			b as char
-		} else {
-			'·'
-		});
+		buf.push(kind.decoded(b, '·'));
 		ui.append_text(a, buf);
 		ui.set_state(a, Hit::Byte(at));
 		ui.append(ascii, a);

@@ -186,9 +186,10 @@
 	}
 }
 
-/* the hex view's first row clears the toolbar's hairline as the code view's does */
+/* Inset the hex grid from the toolbar and the pane's leading edge. */
 .ed-code.ed-hex > .ed-text {
 	top: 8px;
+	left: 8px;
 }
 
 /* ---------- find bar: floating glass at the top-right; drops to the
@@ -196,10 +197,9 @@
    (the host's `--pop-filter`, else plain `glass()`) with the glass inks; it
    flips with what lies under it both ways (its scheme picks the glass's
    appearance and inks), as Apple's small glass does.
-   A capsule of one row; its corners stay that round, concentric with the
-   fields', once the replace row makes it two. Its width is set, not its
-   controls': the query's input gives way to the clear button and the count,
-   and nothing else moves. --find-r rounds what it holds */
+   One row where it fits; narrow bars give the query its own row before
+   the fixed controls can crowd it out. The clear button takes space from
+   the input, without moving the other controls. --find-r rounds what it holds */
 .find-bar {
 	position: absolute;
 	top: 8px;
@@ -209,6 +209,7 @@
 	gap: 4px;
 	padding: 5px;
 	width: min(440px, calc(100% - 28px));
+	container: find-room / inline-size;
 	--find-r: 999px;
 	border-radius: 19px;
 	pointer-events: auto;
@@ -271,6 +272,58 @@
 .find-bar.goto .find-count,
 .find-bar.goto .find-replace {
 	display: none;
+}
+.find-modes {
+	display: contents;
+}
+/* Keep the query and its disclosure together, with the count and match
+   navigation below. The threshold leaves room for query text and Clear
+   after the fixed buttons, including all four matching options. */
+@container find-room (width < 380px) {
+	.find-bar:not(.dock, .goto) .find-row:has(.find-toggle:not([hidden])) {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) repeat(3, auto);
+		row-gap: 4px;
+		> .find-more {
+			grid-row: 1;
+			grid-column: 1;
+		}
+		> .find-search {
+			grid-row: 1;
+			grid-column: 2 / -1;
+		}
+		&:has(> .find-more[hidden]) > .find-search {
+			grid-column: 1 / -1;
+		}
+		> .find-count {
+			grid-row: 2;
+			grid-column: 1 / 3;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+		> .find-button:not(.find-more) {
+			grid-row: 2;
+		}
+	}
+}
+/* In the tightest splits, give the modes their own line inside the well.
+   This also reserves enough room for Clear without a reflow on typing. */
+@container find-room (width < 216px) {
+	.find-bar:not(.dock, .goto) .find-search.fld:has(.find-toggle:not([hidden])) {
+		height: auto;
+		min-height: var(--ctl-h);
+		flex-wrap: wrap;
+		padding-block: 4px;
+		border-radius: var(--ctl-r);
+		> .find-modes {
+			display: flex;
+			flex: 0 0 100%;
+			flex-wrap: wrap;
+			justify-content: flex-end;
+			gap: inherit;
+		}
+	}
 }
 /* the docked bar's parts (a phone: find.rs `.dock`, the tern sheet styles
    them) and the replace row's lead glyph */

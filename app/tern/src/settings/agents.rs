@@ -16,9 +16,8 @@ use stencil_settings::settings;
 /// table, which the wasm and iOS builds lack.
 const BUILT_IN: &[&str] = &["claude", "codex", "copilot", "agy", "vibe", "opencode", "pi"];
 
-/// The agents section of `settings.json`: the agents run on the host whose
-/// shell they are typed in, which reads these from its own file, all but the
-/// notifications the window posts.
+/// Agent settings for the host that runs the agents and the viewer that
+/// presents their prompts and notifications.
 #[settings]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -64,6 +63,8 @@ pub struct AgentSettings {
 	/// Tern's.
 	#[side(host)]
 	pub own_tools:              Vec<String>,
+	/// Show omp's yes/no asks as swipe cards in this viewer.
+	pub ask_swipe_cards:        bool = true,
 	/// While Tern is not the active app, a program in a pane starting to
 	/// wait on you (an agent blocked or asking, OSC 7501 `blocked`, or a
 	/// program that doesn't report its status sending a notification)

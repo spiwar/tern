@@ -156,7 +156,12 @@ pub enum Program {
 	/// Anything else.
 	Other,
 	/// A file block, by what its file is.
-	File(FileGlyph),
+	File {
+		/// What the file is: its tile and its label.
+		glyph: FileGlyph,
+		/// Its one-color icon ([`FileBlock::icon`](crate::session::file::FileBlock::icon)).
+		icon:  Icon,
+	},
 	/// A screen block: its host's display.
 	Screen,
 	/// A board block: its task file as a board or a list.
@@ -179,7 +184,7 @@ impl Program {
 	/// title's (an unknown command may still title itself), else the shell's.
 	pub fn of(pane: &Pane) -> Self {
 		if let Some(block) = pane.file() {
-			return Self::File(block.glyph());
+			return Self::File { glyph: block.glyph(), icon: block.icon() };
 		}
 		if pane.procs().is_some() {
 			return Self::Monitor;
@@ -472,7 +477,7 @@ impl Program {
 			Self::Pager => Icon::TilePager,
 			Self::Database => Icon::TileDatabase,
 			Self::Other => Icon::TileExec,
-			Self::File(glyph) => glyph.tile(),
+			Self::File { glyph, .. } => glyph.tile(),
 			Self::Screen => Icon::TileScreen,
 			Self::Board => Icon::TileBoard,
 			Self::Carly => Icon::TileCarly,
@@ -529,7 +534,7 @@ impl Program {
 			Self::Ssh => Icon::Server,
 			Self::Pager => Icon::Doc,
 			Self::Database => Icon::Database,
-			Self::File(glyph) => glyph.icon(),
+			Self::File { icon, .. } => icon,
 			Self::Screen => Icon::Monitor,
 			Self::Board => Icon::Kanban,
 			Self::Carly => Icon::Message,
@@ -704,7 +709,7 @@ impl Program {
 			Self::Pager => "Pager",
 			Self::Database => "Database",
 			Self::Other => "Program",
-			Self::File(glyph) => glyph.label(),
+			Self::File { glyph, .. } => glyph.label(),
 			Self::Screen => "Screen",
 			Self::Board => "Board",
 			Self::Carly => "Carly",
@@ -766,7 +771,7 @@ impl Program {
 			Self::Pager => "pager",
 			Self::Database => "database",
 			Self::Other => "other",
-			Self::File(_) => "file",
+			Self::File { .. } => "file",
 			Self::Screen => "screen",
 			Self::Board => "board",
 			Self::Carly => "carly",

@@ -10,9 +10,8 @@ use std::{
 	},
 };
 
-use parking_lot::Mutex;
 use stencil_hash::HashMap;
-use stencil_thread::Wake;
+use stencil_thread::{PriorityMutex, Wake};
 use stencil_ui::{Document, NodeId};
 
 use super::{Tern, defer, defer_tracked};
@@ -106,9 +105,11 @@ struct Routes {
 }
 
 /// Shared by the window, the session and its clients. Replacing the window
-/// wake does not orphan callbacks already handed to workers.
+/// wake does not orphan callbacks already handed to workers. The UI thread
+/// and every producer take the lock, so a waiter lends the holder its
+/// priority.
 #[derive(Clone, Default)]
-pub(crate) struct CapabilityBus(Arc<Mutex<Routes>>);
+pub(crate) struct CapabilityBus(Arc<PriorityMutex<Routes>>);
 
 fn enqueue(listeners: &mut Vec<Subscriber>) -> bool {
 	let mut sent = false;

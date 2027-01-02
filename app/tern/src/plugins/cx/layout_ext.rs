@@ -9,7 +9,11 @@ use super::{LayoutCx, SessionCx, app_id, borrow, layout::dir, lua_id, resolve_sp
 pub use crate::session::Shown;
 use crate::{
 	layout::{Corner, Dir, Place},
-	plugins::ops::layout::{begin, corner_name, grouping, parse_color},
+	plugins::{
+		SessionInput,
+		ops::layout::{begin, corner_name, grouping, parse_color},
+		window::session_table,
+	},
 	session::{Arrange, Arranged, Arrangement, Rest, Session, TabGroup, TabTree, file::Where},
 	view::{Tern, read},
 };
@@ -382,23 +386,7 @@ pub(super) fn session_methods<'a, M: UserDataMethods<SessionCx<'a>>>(methods: &m
 		let app = borrow(&cx.app)?;
 		let list = lua.create_table()?;
 		for space in &app.session.spaces {
-			let t = lua.create_table()?;
-			t.set("id", lua_id(space.id))?;
-			t.set("name", space.name.as_str())?;
-			t.set("color", space.color.map(crate::session::TabColor::key))?;
-			t.set("current", space.id == app.session.space)?;
-			t.set("locked", space.locked)?;
-			t.set(
-				"tabs",
-				lua.create_sequence_from(
-					app.session
-						.tabs
-						.iter()
-						.filter(|t| t.space == space.id)
-						.map(|t| lua_id(t.id)),
-				)?,
-			)?;
-			list.push(t)?;
+			list.push(session_table(lua, &SessionInput::of(&app.session, space))?)?;
 		}
 		Ok(list)
 	});

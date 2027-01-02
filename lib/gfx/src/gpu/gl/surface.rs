@@ -12,6 +12,16 @@
 //! drawable returns the slot, whether after a swap, a failed submission
 //! or a frame abandoned before submission.
 //!
+//! # Setups behind a stalled swap
+//!
+//! The worker sets a surface up after the swaps queued before it, and a
+//! swap can sit in the driver for as long as the window system likes. Only
+//! a surface's first setup is waited for: the answer tells whether the
+//! device presents to the window at all. A later one gets
+//! [`PRESENT_GRACE`], then the surface has no frame to give until the setup
+//! lands. Setups asked for meanwhile are not queued: the one that lands is
+//! outdated, and the next acquire asks for the last one.
+//!
 //! Wayland still needs interval 0 ([`interval`]): an interval 1 swap can
 //! wait for a compositor callback a hidden window never gets.
 
@@ -28,13 +38,17 @@ use parking_lot::Mutex;
 use super::{
 	Gl,
 	conv::Kind,
+	device::gone,
 	platform::{Platform, Window, WindowConfig, WindowSurface},
 	resources::{GlTexture, Name, TextureInner, Tx},
 	worker::Msg,
 };
-use crate::gpu::{
-	backend::{Drawable, Surface},
-	types::{Acquired, Error, Format, Pacing, SurfaceCaps, SurfaceConfig},
+use crate::{
+	gpu::{
+		backend::{Drawable, Surface},
+		types::{Acquired, Error, Format, Pacing, SurfaceCaps, SurfaceConfig},
+	},
+	surface::PRESENT_GRACE,
 };
 
 /// What a surface and the device's thread share.
@@ -353,6 +367,23 @@ pub fn interval(pacing: Pacing, intervals: (i32, i32), platform: Platform) -> i3
 	wanted.clamp(intervals.0, intervals.1.max(intervals.0))
 }
 
+/// A setup the device's thread did not answer within [`PRESENT_GRACE`].
+#[derive(Debug)]
+pub(super) struct Pending {
+	/// The texture frames render into once it lands.
+	texture:  Arc<TextureInner>,
+	answer:   flume::Receiver<Result<(), Error>>,
+	/// Another setup was asked for since.
+	outdated: bool,
+}
+
+impl Pending {
+	/// Whether the device's thread has yet to answer (never blocks).
+	fn waiting(&self) -> bool {
+		self.answer.is_empty() && !self.answer.is_disconnected()
+	}
+}
+
 /// A window's presentation target.
 #[derive(Debug)]
 pub struct GlSurface {
@@ -362,6 +393,10 @@ pub struct GlSurface {
 	pub(super) latency:  u32,
 	/// The texture of the current setup.
 	pub(super) texture:  Option<GlTexture>,
+	/// The setup a stalled swap holds up.
+	pub(super) pending:  Option<Pending>,
+	/// A setup succeeded before: later ones are not waited for.
+	pub(super) set_up:   bool,
 }
 
 impl Surface<Gl> for GlSurface {
@@ -376,8 +411,15 @@ impl Surface<Gl> for GlSurface {
 	}
 
 	fn configure(&mut self, config: &SurfaceConfig) -> Result<(), Error> {
-		self.texture = None;
 		self.latency = config.latency.clamp(1, 3);
+		if let Some(pending) = &mut self.pending
+			&& pending.waiting()
+		{
+			pending.outdated = true;
+			return Ok(());
+		}
+		self.pending = None;
+		self.texture = None;
 		let [width, height] = config.size;
 		let texture = Arc::new(TextureInner {
 			name:    Name::default(),
@@ -389,7 +431,6 @@ impl Surface<Gl> for GlSurface {
 			samples: 1,
 			tx:      self.tx.clone(),
 		});
-		let gone = || Error::Gpu(stencil_i18n::tr!("error.the_opengl_device_is_gone").into_owned());
 		let label = cfg!(debug_assertions).then(|| "surface frame".to_owned());
 		self
 			.tx
@@ -405,16 +446,44 @@ impl Surface<Gl> for GlSurface {
 				reply,
 			})
 			.map_err(|_| gone())?;
-		answer.recv().map_err(|_| gone())??;
+		let landed = if self.set_up {
+			match answer.recv_timeout(PRESENT_GRACE) {
+				Err(flume::RecvTimeoutError::Timeout) => {
+					tracing::debug!(?config, "the surface is set up once the swap before it returns");
+					self.pending = Some(Pending { texture, answer, outdated: false });
+					return Ok(());
+				},
+				landed => landed.ok(),
+			}
+		} else {
+			answer.recv().ok()
+		};
+		landed.ok_or_else(gone)??;
+		self.set_up = true;
 		self.texture = Some(GlTexture(texture));
 		Ok(())
 	}
 
 	fn buffer_free(&self) -> bool {
-		self.state.frames.available(self.latency)
+		!self.pending.as_ref().is_some_and(Pending::waiting)
+			&& self.state.frames.available(self.latency)
 	}
 
 	fn acquire(&mut self) -> Acquired<GlDrawable> {
+		if self.pending.as_ref().is_some_and(Pending::waiting) {
+			return Acquired::Timeout;
+		}
+		if let Some(pending) = self.pending.take() {
+			match pending.answer.try_recv() {
+				Ok(Ok(())) if !pending.outdated => {
+					self.texture = Some(GlTexture(pending.texture));
+				},
+				// Without a texture the surface is outdated: it is set up
+				// again, and a failure that lasts answers that.
+				Ok(Err(error)) => tracing::warn!(%error, "setting the surface up failed late"),
+				_ => {},
+			}
+		}
 		if self.state.lost.load(Ordering::Acquire) {
 			return Acquired::Lost;
 		}
@@ -491,6 +560,163 @@ impl Drawable<Gl> for GlDrawable {
 #[cfg(test)]
 mod tests {
 	use super::{DamageHistory, Frames, Pacing, Platform, interval, pacings};
+
+	/// A surface whose device's thread is a stand-in that sets it up like
+	/// the real one until it stalls in a swap.
+	#[cfg(target_os = "linux")]
+	mod stalled {
+		use std::{sync::Arc, thread::JoinHandle, time::Duration};
+
+		use stencil_thread::{Builder, Qos};
+
+		use super::super::{
+			Acquired, Error, Format, GlSurface, Msg, Pacing, Platform, Surface as _, SurfaceConfig,
+			SurfaceState, Window, WindowConfig,
+		};
+
+		/// Ends a stall by itself, so that waiting for it fails a test, not
+		/// hangs it.
+		const STALL: Duration = Duration::from_secs(5);
+
+		struct Stalled {
+			surface: GlSurface,
+			/// Ends the stall the second setup runs into, with its outcome.
+			resume:  flume::Sender<Result<(), Error>>,
+			/// The sizes set up, and whether the stall had to end by itself.
+			thread:  JoinHandle<(Vec<[u32; 2]>, bool)>,
+		}
+
+		fn config(width: u32) -> SurfaceConfig {
+			SurfaceConfig {
+				format:  Format::Rgba8,
+				size:    [width, 100],
+				pacing:  Pacing::Fifo,
+				opaque:  true,
+				latency: 1,
+			}
+		}
+
+		impl Stalled {
+			fn new() -> Self {
+				let (tx, rx) = flume::unbounded();
+				let (resume, resumed) = flume::bounded::<Result<(), Error>>(1);
+				let thread = Builder::new("stalled-gl", Qos::Interactive)
+					.spawn(move || {
+						let (mut sizes, mut waited_out) = (Vec::new(), false);
+						for msg in rx {
+							match msg {
+								Msg::Configure { config, reply, .. } => {
+									sizes.push(config.size);
+									let outcome = if sizes.len() == 2 {
+										resumed.recv_timeout(STALL).unwrap_or_else(|_| {
+											waited_out = true;
+											Ok(())
+										})
+									} else {
+										Ok(())
+									};
+									let _ = reply.send(outcome);
+								},
+								Msg::Wait(reply) => {
+									let _ = reply.send(());
+								},
+								Msg::DropSurface { reply, .. } => {
+									let _ = reply.send(());
+									break;
+								},
+								_ => {},
+							}
+						}
+						(sizes, waited_out)
+					})
+					.unwrap();
+				let window = Window::Xcb { connection: std::ptr::null_mut(), window: 1 };
+				let state = SurfaceState::new(window, WindowConfig::stub(), None);
+				let surface = GlSurface {
+					state: Arc::new(state),
+					tx,
+					platform: Platform::Xcb,
+					latency: 1,
+					texture: None,
+					pending: None,
+					set_up: false,
+				};
+				Self { surface, resume, thread }
+			}
+
+			/// Ends the stall and returns once the setup was answered.
+			fn resume(&self, outcome: Result<(), Error>) {
+				let _ = self.resume.send(outcome);
+				let (reply, answer) = flume::bounded(1);
+				self.surface.tx.send(Msg::Wait(reply)).unwrap();
+				answer.recv().unwrap();
+			}
+
+			/// The size of the next drawable.
+			fn drawable(&mut self) -> [u32; 2] {
+				match self.surface.acquire() {
+					Acquired::Ready(drawable) => drawable.texture.0.size,
+					other => panic!("no drawable: {other:?}"),
+				}
+			}
+
+			/// Drops the surface; the sizes set up.
+			fn finish(self) -> Vec<[u32; 2]> {
+				drop(self.surface);
+				let (sizes, waited_out) = self.thread.join().unwrap();
+				assert!(!waited_out, "a resize waited for the stalled swap");
+				sizes
+			}
+		}
+
+		#[test]
+		fn resizes_behind_a_stalled_swap_return_and_the_last_one_shows() {
+			let mut stalled = Stalled::new();
+			stalled.surface.configure(&config(100)).unwrap();
+			assert_eq!(stalled.drawable(), [100, 100]);
+
+			for width in [200, 300, 400] {
+				stalled.surface.configure(&config(width)).unwrap();
+			}
+			assert!(!stalled.surface.buffer_free(), "nothing to paint into yet");
+			assert!(matches!(stalled.surface.acquire(), Acquired::Timeout));
+
+			stalled.resume(Ok(()));
+			assert!(stalled.surface.buffer_free());
+			assert!(
+				matches!(stalled.surface.acquire(), Acquired::Outdated),
+				"the setup that landed is not the size last asked for"
+			);
+			stalled.surface.configure(&config(400)).unwrap();
+			stalled.resume(Ok(()));
+			assert_eq!(stalled.drawable(), [400, 100]);
+			assert_eq!(stalled.finish(), [[100, 100], [200, 100], [400, 100]]);
+		}
+
+		#[test]
+		fn a_setup_that_lands_late_shows_without_another() {
+			let mut stalled = Stalled::new();
+			stalled.surface.configure(&config(100)).unwrap();
+			stalled.surface.configure(&config(200)).unwrap();
+			stalled.resume(Ok(()));
+			assert_eq!(stalled.drawable(), [200, 100]);
+			assert_eq!(stalled.finish(), [[100, 100], [200, 100]]);
+		}
+
+		#[test]
+		fn a_setup_that_fails_late_is_asked_for_again() {
+			let mut stalled = Stalled::new();
+			stalled.surface.configure(&config(100)).unwrap();
+			stalled.surface.configure(&config(200)).unwrap();
+			stalled.resume(Err(Error::Gpu("refused".to_owned())));
+			assert!(stalled.surface.buffer_free(), "the next frame sets it up again");
+			assert!(matches!(stalled.surface.acquire(), Acquired::Outdated));
+			stalled.surface.configure(&config(200)).unwrap();
+			stalled.resume(Ok(()));
+			assert_eq!(stalled.drawable(), [200, 100]);
+			assert_eq!(stalled.finish(), [[100, 100], [200, 100], [200, 100]]);
+		}
+	}
 
 	#[test]
 	fn stalled_swap_bounds_frames_and_a_missed_acquire_costs_no_slot() {

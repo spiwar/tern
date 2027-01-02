@@ -511,13 +511,14 @@
 	.tn-find.below-strip {
 		margin-top: var(--pip-strip);
 	}
-	/* a tab's Deck icon carries a small floating card while PiPs float over it */
+	/* a tab's Deck icon carries a small floating card while PiPs float over it, on the corner
+	   across from its state badge (deck.css) */
 }
 
 @scope (.tn-dk) {
 	:scope .tn-dk-pip {
 		position: absolute;
-		right: -2px;
+		left: -2px;
 		bottom: -2px;
 		width: calc(var(--dk) * 0.45);
 		height: calc(var(--dk) * 0.32);

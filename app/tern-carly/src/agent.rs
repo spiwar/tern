@@ -34,7 +34,7 @@ use stencil_thread::{Later, Qos, Wake, blocking};
 use crate::{
 	event::{Answer, Attachment, Call, Dictation, Event, Image, Origin, Tool, ToolState, Voice},
 	heartbeat,
-	history::{self, reply, str_of, visible_text},
+	history::{self, Exchanges, reply, str_of, visible_text},
 	memory::{self, Workspace},
 	prompt,
 	rpc::{Launcher, Process},
@@ -106,7 +106,17 @@ enum Job {
 	/// Archive the conversation and start a new one.
 	NewSession,
 	/// Fetch the conversation's messages ([`Agent::history`]).
-	Messages,
+	Messages(Exchanges),
+}
+
+/// One page of the conversation; omp may return fewer messages to fit the
+/// frame.
+fn history_page(id: &str, cursor: Option<&str>) -> Value {
+	let mut frame = json!({ "id": id, "type": "get_messages_page", "limit": 256 });
+	if let Some(cursor) = cursor {
+		frame["cursor"] = json!(cursor);
+	}
+	frame
 }
 
 /// The conversation's day, kept in [`Config::state`].
@@ -308,9 +318,16 @@ impl Agent {
 	/// Whether a job or turn is in flight or waiting; fetching the
 	/// conversation ([`Agent::history`]) is not work the window waits on.
 	pub fn busy(&self) -> bool {
-		self.queue.iter().any(|job| *job != Job::Messages)
+		self
+			.queue
+			.iter()
+			.any(|job| !matches!(job, Job::Messages(_)))
 			|| self.child.as_ref().is_some_and(|c| {
-				c.turn.is_some() || c.job.as_ref().is_some_and(|(_, job)| *job != Job::Messages)
+				c.turn.is_some()
+					|| c
+						.job
+						.as_ref()
+						.is_some_and(|(_, job)| !matches!(job, Job::Messages(_)))
 			})
 	}
 
@@ -433,7 +450,7 @@ impl Agent {
 	pub fn history(&mut self) {
 		let day = self.load_day();
 		if self.child.is_some() || (day.day == Some(Zoned::now().date()) && day.turns > 0) {
-			self.queue.push_back(Job::Messages);
+			self.queue.push_back(Job::Messages(Exchanges::default()));
 			self.pump();
 		} else {
 			self.events.push(Event::History(Ok(Vec::new())));
@@ -835,7 +852,7 @@ impl Agent {
 				frame
 			},
 			Job::NewSession => json!({ "id": id, "type": "new_session" }),
-			Job::Messages => json!({ "id": id, "type": "get_messages" }),
+			Job::Messages(_) => history_page(&id, None),
 		};
 		self.active = Instant::now();
 		child.deadline =
@@ -889,7 +906,7 @@ impl Agent {
 				Job::Prompt(_, origin) if origin.shown() => {
 					Some(Event::Dropped(origin, why.to_owned()))
 				},
-				Job::Messages => {
+				Job::Messages(_) => {
 					fetches += 1;
 					None
 				},
@@ -1186,15 +1203,26 @@ impl Agent {
 						tracing::warn!(error = %error(), "carly's new session failed");
 					}
 				},
-				Job::Messages => {
-					let history = if ok {
-						frame
-							.pointer("/data/messages")
-							.and_then(Value::as_array)
-							.map(|messages| history::exchanges(messages, |name| self.label(name)))
-							.ok_or_else(|| String::from(stencil_i18n::tr!("status.no_messages")))
-					} else {
+				Job::Messages(mut exchanges) => {
+					let history = if !ok {
 						Err(error())
+					} else if let Some(messages) =
+						frame.pointer("/data/messages").and_then(Value::as_array)
+					{
+						exchanges.extend(messages, |name| self.label(name));
+						if let Some(cursor) = frame.pointer("/data/nextCursor").and_then(Value::as_str) {
+							// Keep the fetch in flight so a queued prompt or reset
+							// can't change omp's conversation between pages.
+							let next = self.id();
+							if let Some(child) = &mut self.child {
+								child.process.send(&history_page(&next, Some(cursor)));
+								child.job = Some((next, Job::Messages(exchanges)));
+							}
+							return;
+						}
+						Ok(exchanges.finish())
+					} else {
+						Err(String::from(stencil_i18n::tr!("status.no_messages")))
 					};
 					self.events.push(Event::History(history));
 				},
@@ -1401,7 +1429,7 @@ impl Agent {
 						.or_else(|| {
 							child.job.as_ref().and_then(|(_, job)| match job {
 								Job::Prompt(_, origin) => Some(*origin),
-								Job::NewSession | Job::Messages => None,
+								Job::NewSession | Job::Messages(_) => None,
 							})
 						})
 				})
@@ -1502,7 +1530,7 @@ impl Agent {
 		}
 		self.voice_resume = None;
 		self.refresh = false;
-		if matches!(child.job, Some((_, Job::Messages))) {
+		if matches!(child.job, Some((_, Job::Messages(_)))) {
 			self.events.push(Event::History(Err(why.to_owned())));
 		}
 		if let Some((_, Job::Prompt(_, origin))) = child.job {
@@ -1535,7 +1563,7 @@ impl Agent {
 		}
 		self.voice_resume = None;
 		self.refresh = false;
-		let mut said = matches!(child.job, Some((_, Job::Messages)));
+		let mut said = matches!(child.job, Some((_, Job::Messages(_))));
 		if said {
 			self.events.push(Event::History(Err(why.clone())));
 		}
@@ -1773,8 +1801,21 @@ while IFS= read -r line; do
 			message=$(printf '%s' "$line" | sed -E -n 's/.*"message":("([^"\\]|\\.)*").*/\1/p')
 			messages="$messages${messages:+,}{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$message}],\"timestamp\":1791260640378},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Hello there\"}],\"stopReason\":\"stop\"}" ;;
 		esac ;;
-	*'"type":"get_messages"'*)
-		printf '%s\n' "{\"id\":\"$id\",\"type\":\"response\",\"command\":\"get_messages\",\"success\":true,\"data\":{\"messages\":[$messages]}}" ;;
+	*'"type":"get_messages_page"'*)
+		response="{\"id\":\"$id\",\"type\":\"response\",\"command\":\"get_messages_page\""
+		if [ -f "$log.large-history" ]; then
+			case $line in
+			*'"cursor":"after-question"'*)
+				if [ -f "$log.history-error" ]; then
+					printf '%s\n' "$response,\"success\":false,\"error\":\"RPC response exceeded the transport limit\"}"
+				else
+					printf '%s,"success":true,"data":{"messages":[{"role":"assistant","content":[{"type":"text","text":"Answer %0600000d"}]},{"role":"user","content":"Next question"},{"role":"assistant","content":[{"type":"text","text":"Next answer"}]}]}}\n' "$response" 0
+				fi ;;
+			*) printf '%s,"success":true,"data":{"messages":[{"role":"user","content":"Question %0600000d"}],"nextCursor":"after-question"}}\n' "$response" 0 ;;
+			esac
+		else
+			printf '%s\n' "$response,\"success\":true,\"data\":{\"messages\":[$messages]}}"
+		fi ;;
 	*'"type":"new_session"'*)
 		cancelled=false
 		if [ -f "$log.cancel-reset" ]; then cancelled=true; fi
@@ -1933,6 +1974,14 @@ done
 		/// Polls until a shown turn settles.
 		fn settled(&mut self) -> Vec<Event> {
 			self.until(|_, events| events.iter().any(|e| matches!(e, Event::Done(..))))
+		}
+
+		fn large_history(&mut self) {
+			fs::write(self.log.with_added_extension("large-history"), "").unwrap();
+			self
+				.carly
+				.save_day(Day { day: Some(Zoned::now().date()), turns: 2 });
+			self.carly.history();
 		}
 
 		fn log(&self) -> String {
@@ -2879,7 +2928,7 @@ done
 		fake.settled();
 		fake.carly.history();
 		let job = fake.carly.child.as_ref().and_then(|c| c.job.as_ref());
-		assert!(matches!(job, Some((_, Job::Messages))), "the fetch is in flight");
+		assert!(matches!(job, Some((_, Job::Messages(_)))), "the fetch is in flight");
 		fake.carly.frame(json!({"type": "agent_start"}));
 		fake
 			.carly
@@ -3199,7 +3248,6 @@ done
 		fake.carly.ask("use-tool", Vec::new(), "");
 		fake.carly.history();
 		fake.until(|_, events| events.iter().any(|e| matches!(e, Event::Call(_))));
-		assert_eq!(fake.carly.queue, VecDeque::from([Job::Messages]));
 		fake.carly.answer("h-read_block", Answer::ok("Read"));
 		let events = fake.until(has_history);
 		let done = events.iter().position(|e| matches!(e, Event::Done(..)));
@@ -3207,7 +3255,7 @@ done
 		assert_eq!(events.last(), Some(&Event::History(Ok(Vec::new()))));
 		let log = fake.log();
 		let answered = log.find(r#""type":"host_tool_result""#).unwrap();
-		let fetched = log.find(r#""type":"get_messages""#).unwrap();
+		let fetched = log.find(r#""type":"get_messages_page""#).unwrap();
 		assert!(answered < fetched, "{log}");
 	}
 
@@ -3224,7 +3272,62 @@ done
 		let log = fake.log();
 		let relaunch = log.rfind("args:").unwrap();
 		assert!(log[relaunch..].contains("--continue"), "{log}");
-		assert!(log[relaunch..].contains(r#""type":"get_messages""#), "{log}");
+		assert!(log[relaunch..].contains(r#""type":"get_messages_page""#), "{log}");
+	}
+
+	#[test]
+	fn large_history_keeps_exchanges_in_order_across_pages_before_the_next_prompt() {
+		let mut fake = Fake::new();
+		fake.large_history();
+		fake.carly.ask("after reopening", Vec::new(), "");
+		let events = fake.settled();
+		let histories: Vec<_> = events
+			.iter()
+			.filter_map(|event| match event {
+				Event::History(history) => Some(history),
+				_ => None,
+			})
+			.collect();
+		let [Ok(exchanges)] = histories.as_slice() else {
+			panic!("expected exactly one complete history");
+		};
+		let [first, second] = exchanges.as_slice() else {
+			panic!("expected both restored exchanges");
+		};
+		assert!(first.asked.text.starts_with("Question "));
+		assert_eq!(first.asked.text.len(), "Question ".len() + 600_000);
+		assert!(first.reply.starts_with("Answer "));
+		assert_eq!(first.reply.len(), "Answer ".len() + 600_000);
+		assert_eq!(second.asked.text, "Next question");
+		assert_eq!(second.reply, "Next answer");
+		let started = events
+			.iter()
+			.position(|event| matches!(event, Event::Started(Origin::User)));
+		let restored = events
+			.iter()
+			.position(|event| matches!(event, Event::History(_)));
+		assert!(restored < started);
+	}
+
+	#[test]
+	fn a_failed_history_page_reports_the_error_and_releases_the_next_prompt() {
+		let mut fake = Fake::new();
+		fs::write(fake.log.with_added_extension("history-error"), "").unwrap();
+		fake.large_history();
+		fake.carly.ask("after a failed fetch", Vec::new(), "");
+		let events = fake.settled();
+		let histories: Vec<_> = events
+			.iter()
+			.filter_map(|event| match event {
+				Event::History(history) => Some(history),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(histories, [&Err(String::from("RPC response exceeded the transport limit"))]);
+		assert_eq!(
+			events.last(),
+			Some(&Event::Done(Origin::User, String::from("Hello there"), None))
+		);
 	}
 
 	#[test]

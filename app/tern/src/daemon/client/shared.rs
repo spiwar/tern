@@ -5,7 +5,7 @@
 //! each subsystem ([`Subsystems`]), each domain behind one lock.
 
 use stencil_hash::HashMap;
-use stencil_thread::PriorityMutex;
+use stencil_thread::{PriorityMutex, PriorityMutexGuard};
 use web_time::Instant;
 
 use super::*;
@@ -442,6 +442,11 @@ pub(super) struct SessionState {
 }
 
 /// State shared by the client, its reader and every link.
+///
+/// Its locks inherit priority: the UI thread takes them as it polls, so it
+/// must lend its priority to a lower-QoS reader, parser or worker thread
+/// holding one. On a busy machine such a holder otherwise stays off-core
+/// while the UI waits, however short its critical section.
 pub(in crate::daemon) struct Shared {
 	/// Where requests go.
 	pub(super) transport:        Box<dyn Transport>,
@@ -454,19 +459,17 @@ pub(in crate::daemon) struct Shared {
 	#[cfg(target_os = "macos")]
 	pub(super) daemon_pid:       std::sync::OnceLock<u32>,
 	/// Consumer of replies from this connection.
-	pub(super) delivery:         Mutex<Delivery>,
+	pub(super) delivery:         PriorityMutex<Delivery>,
 	/// What any thread reads without a lock.
 	pub(super) meta:             ConnMeta,
-	/// What the connection keeps per pane. This lock inherits priority so
-	/// the UI thread, which takes it every frame, can lend priority to the
-	/// lower-QoS reader and parser threads that share it. Nothing slow runs
-	/// under it: a retired screen, inbox or checkpoint is moved out and freed
+	/// What the connection keeps per pane. Nothing slow runs under this
+	/// lock: a retired screen, inbox or checkpoint is moved out and freed
 	/// after the lock, and output is queued to an inbox cloned out of it.
 	pub(super) panes:            PriorityMutex<Panes>,
 	/// The session's queues, feeds and settings.
-	pub(super) session:          Mutex<SessionState>,
+	pub(super) session:          PriorityMutex<SessionState>,
 	/// Every session registry ([`Shared::subsystems`]).
-	subsystems:                  Mutex<Subsystems>,
+	subsystems:                  PriorityMutex<Subsystems>,
 	/// Its hellos ask to show every window's sessions at once
 	/// ([`Client::shows_every`]): a phone's link to its host.
 	pub(in crate::daemon) every: bool,
@@ -488,7 +491,7 @@ impl Shared {
 			transport: Box::new(transport),
 			#[cfg(target_os = "macos")]
 			daemon_pid: std::sync::OnceLock::new(),
-			delivery: Mutex::new(Delivery::Headless(stencil_thread::Wake::Noop)),
+			delivery: PriorityMutex::new(Delivery::Headless(stencil_thread::Wake::Noop)),
 			meta: ConnMeta {
 				conn: AtomicU64::new(0),
 				level: AtomicU32::new(0),
@@ -501,15 +504,15 @@ impl Shared {
 				pull_gen,
 			},
 			panes: PriorityMutex::new(panes),
-			session: Mutex::default(),
-			subsystems: Mutex::default(),
+			session: PriorityMutex::default(),
+			subsystems: PriorityMutex::default(),
 			every: false,
 		}
 	}
 
 	/// The connection's session registries, locked (never held while a
 	/// track acts, a request goes out or a callback runs).
-	pub(super) fn subsystems(&self) -> parking_lot::MutexGuard<'_, Subsystems> {
+	pub(super) fn subsystems(&self) -> PriorityMutexGuard<'_, Subsystems> {
 		self.subsystems.lock()
 	}
 

@@ -560,7 +560,7 @@ impl Screen {
 
 	/// OSC 133: shell integration marks. The marks and their options are
 	/// ASCII and matched as bytes; only a command line is decoded as text.
-	fn shell_mark(&mut self, payload: &[u8]) {
+	pub(super) fn shell_mark(&mut self, payload: &[u8]) {
 		let _span = tracing::trace_span!("shell_integration", bytes = payload.len()).entered();
 		if payload.is_empty() || self.cursor.row >= self.rows {
 			tracing::debug!(
@@ -584,6 +584,10 @@ impl Screen {
 					// A capture the shell never ended with `D` ends here,
 					// before the prompt's row is marked (an unwrapped one
 					// moves the cursor).
+					#[cfg(native)]
+					if self.lens_defers_end(0, payload) {
+						return;
+					}
 					self.lens_finish(0);
 					self.shell.finished_lens = None;
 					self.lens_clamp_before_prompt();
@@ -669,6 +673,10 @@ impl Screen {
 					.and_then(|params| std::str::from_utf8(params).ok())
 					.and_then(|params| params.parse::<i32>().ok())
 					.unwrap_or(0);
+				#[cfg(native)]
+				if self.lens_defers_end(status, payload) {
+					return;
+				}
 				self.lens_finish(status);
 				self.shell.ends_reported = true;
 				self.finish_command(status, true);

@@ -7243,6 +7243,15 @@ vi = "Nguồn"
 zh-Hans = "来源"
 zh-Hant = "來源"
 
+[times.on_demand]
+en = "On demand"
+
+[times.latest]
+en = "Latest turn"
+
+[times.always]
+en = "Always"
+
 [thoughts.copy_thought]
 en = "Copy thought"
 ar = "نسخ الفكرة"

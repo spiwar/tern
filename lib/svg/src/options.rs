@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use stencil_color::{Rgb8, Rgba8};
-use stencil_css::values::Ligatures;
+use stencil_css::{Scheme, values::Ligatures};
 use stencil_math::Size;
 
 use crate::{
@@ -34,6 +34,8 @@ pub struct Options<'a> {
 	/// Initial viewport for automatic or relative root dimensions without a
 	/// viewBox, also used if a dimensionless SVG has no measurable bounds.
 	pub default_size:        Size,
+	/// Color scheme supplied by the host for CSS colors and media queries.
+	pub color_scheme:        Scheme,
 	/// Additional CSS rules applied when parsing the document.
 	pub style_sheet:         Option<String>,
 	/// Inherited environment custom properties used unless the document sets
@@ -64,6 +66,7 @@ impl Default for Options<'_> {
 			text_rendering:      TextRendering::OptimizeLegibility,
 			image_rendering:     ImageRendering::OptimizeQuality,
 			default_size:        DEFAULT_SIZE,
+			color_scheme:        Scheme::Light,
 			style_sheet:         None,
 			properties:          Vec::new(),
 			typesetter:          None,

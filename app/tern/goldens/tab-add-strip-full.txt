@@ -1,0 +1,28 @@
+# The New tab button's block strip where + is at the bar's end: it opens
+# leftward over the last tabs, + staying in place as Terminal. Clicked there,
+# a terminal opens in a tab of its own, which the bar scrolls to at once:
+# 170 ms in, every tab is on its way to where it rests.
+size 1280 400 2
+ready
+rename "identify the blurred gradient"
+tab new
+rename "compile the release branch"
+tab new
+rename "logs from the staging host"
+tab new
+rename "notes for the weekly review"
+tab new
+rename "benchmark the terminal grid"
+tab new
+rename "documentation site preview"
+wait 900
+click ".tb-add" right
+wait 800
+shot tab-add-strip-full
+freeze-anims
+click ".tb-add"
+motion-at 170
+shot tab-add-strip-full-chosen
+thaw
+wait 900
+shot tab-add-strip-full-settled

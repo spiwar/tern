@@ -184,8 +184,16 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		});
 	}
 	let p = Props(node.props());
-	let look = Look::from_props(p);
-	let title = tooltip(&look, p.str("title"), disabled(p));
+	let mut look = Look::from_props(p);
+	let title = if cx.env.plain_ask
+		&& let Some(label) = crate::ask_deck::button_label(cx.doc(), node)
+	{
+		look.text = label;
+		look.icon = None;
+		None
+	} else {
+		tooltip(&look, p.str("title"), disabled(p))
+	};
 	sync(cx.ui, el, &look, title, m.state::<Btn>(), pass.first);
 }
 

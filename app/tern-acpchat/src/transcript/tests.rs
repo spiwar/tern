@@ -14,6 +14,7 @@ use crate::{
 	view::{Context, Main, transcript::tool_node},
 };
 
+mod past;
 mod rewind;
 mod subagents;
 

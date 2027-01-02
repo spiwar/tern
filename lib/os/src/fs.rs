@@ -11,7 +11,8 @@
 //! file system to link in. On Windows [`changed`] says when a file
 //! last changed, renames included, [`owned_by_me`] whether a file is the
 //! user's to trust, and [`written_only_by_me`] whether its DACL also keeps
-//! others from writing it. [`links`] counts a file's names.
+//! others from writing it. [`links`] counts a file's names. [`sync`] makes a
+//! written file durable, on network shares too.
 
 use std::{
 	fs::{DirBuilder, File, OpenOptions},
@@ -38,6 +39,55 @@ pub fn private_files() -> OpenOptions {
 	#[cfg(unix)]
 	std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
 	options
+}
+
+/// Syncs `file`'s data and metadata to disk, as far as its file system can.
+///
+/// Use it instead of [`File::sync_all`] for files where the user keeps
+/// theirs. On Apple systems `sync_all` is `fcntl(F_FULLFSYNC)`, which also
+/// empties the drive's cache and which some file systems (SMB shares) refuse;
+/// those get a plain `fsync(2)`.
+///
+/// # Errors
+/// When the file cannot be synced, such as on an I/O error or a full disk.
+pub fn sync(file: &File) -> io::Result<()> {
+	#[cfg(target_vendor = "apple")]
+	{
+		or_if_unsupported(file.sync_all(), || fsync(file))
+	}
+	#[cfg(not(target_vendor = "apple"))]
+	{
+		file.sync_all()
+	}
+}
+
+/// `full`, or what `plain` gives when `full` failed as unsupported. Any other
+/// failure stays: a later `fsync` may succeed although data was lost.
+#[cfg(any(target_vendor = "apple", test))]
+fn or_if_unsupported(
+	full: io::Result<()>,
+	plain: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+	match full {
+		Err(error) if error.kind() == io::ErrorKind::Unsupported => plain(),
+		full => full,
+	}
+}
+
+/// `fsync(2)`, retried when a signal interrupts it.
+#[cfg(target_vendor = "apple")]
+fn fsync(file: &File) -> io::Result<()> {
+	use std::os::fd::AsRawFd as _;
+	loop {
+		// SAFETY: `file` keeps its descriptor open for the call.
+		if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+			return Ok(());
+		}
+		let error = io::Error::last_os_error();
+		if error.kind() != io::ErrorKind::Interrupted {
+			return Err(error);
+		}
+	}
 }
 
 /// The time a Windows `FILETIME` of `ticks` (100 ns since 1601) names;
@@ -478,6 +528,39 @@ pub fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
 	#[cfg(not(windows))]
 	let kind = LinkTo::File;
 	symlink(target, to, kind)
+}
+
+#[cfg(test)]
+mod sync_tests {
+	use std::io::{self, ErrorKind};
+
+	use super::or_if_unsupported;
+
+	#[test]
+	fn only_an_unsupported_full_sync_falls_back() {
+		let kind = |result: io::Result<()>| result.map_err(|error| error.kind());
+		let unsupported = || Err(ErrorKind::Unsupported.into());
+
+		assert_eq!(kind(or_if_unsupported(unsupported(), || Ok(()))), Ok(()));
+		assert_eq!(
+			kind(or_if_unsupported(unsupported(), || Err(ErrorKind::StorageFull.into()))),
+			Err(ErrorKind::StorageFull),
+			"the plain sync's own failure is reported"
+		);
+		assert_eq!(
+			kind(or_if_unsupported(Err(ErrorKind::StorageFull.into()), || Ok(()))),
+			Err(ErrorKind::StorageFull),
+			"a real failure is not hidden by a second sync"
+		);
+	}
+
+	/// The errno smbfs refuses `F_FULLFSYNC` with.
+	#[cfg(unix)]
+	#[test]
+	fn enotsup_counts_as_unsupported() {
+		let refused = Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+		assert!(or_if_unsupported(refused, || Ok(())).is_ok());
+	}
 }
 
 #[cfg(all(test, windows))]

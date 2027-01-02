@@ -23,7 +23,7 @@ use stencil_math::Size;
 use stencil_term::{Config, Screen};
 use stencil_ui::{Document, NodeId, NodeKind, Plugin, Tag, gfx};
 use tern_surface::{
-	Chat, ChatWidth, Env, Hosts, Intro, Output, Place, Tags, View, view::TAB_WIDTH,
+	Chat, ChatWidth, Env, Hosts, Intro, MessageTimes, Output, Place, Tags, View, view::TAB_WIDTH,
 };
 
 /// `--help`: the options and the input language.
@@ -428,6 +428,7 @@ fn draw(
 		sized_headings: false,
 		theme_markdown: false,
 		split_diffs: split,
+		plain_ask: false,
 		tab_width: TAB_WIDTH,
 		fold_work: fold,
 		fold_finished: finished,
@@ -445,6 +446,7 @@ fn draw(
 		dir: "",
 		tags: Tags::default(),
 		chat_width: ChatWidth::Standard,
+		times: MessageTimes::default(),
 		intro: Intro::default(),
 		settings_window: false,
 		native_editing: true,

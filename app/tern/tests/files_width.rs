@@ -113,6 +113,96 @@ fn default_files_block_view_applies_only_to_new_blocks() {
 }
 
 #[test]
+fn wrapped_ignore_comments_stay_above_their_rules_in_the_files_preview() {
+	let dir = tempfile::tempdir().expect("a folder");
+	std::fs::write(
+		dir.path().join(".prettierignore"),
+		concat!(
+			"# Ensure Prettier is not automatically run by editors on unwanted files\n*.*\n\n",
+			"# Build\nbuild/\n\n",
+			"# prettierConfigurationForAllGeneratedDocumentationAndExamplesInThisRepository\n",
+			"vendor/\n",
+		),
+	)
+	.expect("an ignore file");
+	let mut session = window("files-preview-ignore", 1280.0);
+	for line in [
+		"ready",
+		&format!("files root {:?}", dir.path()),
+		"files wait",
+		r#"hover ".ft-row[data-name='.prettierignore']""#,
+		"wait 700",
+		r#"expect-node ".tn-ql .ed-dr-sec""#,
+	] {
+		run(&mut session, line);
+	}
+
+	let ui = &session.app().ui;
+	let rects = |selector| {
+		ui.query_all(selector)
+			.unwrap()
+			.into_iter()
+			.map(|node| ui.rect_now(node).raw())
+			.collect::<Vec<_>>()
+	};
+	let sections = rects(".tn-ql .ed-dr-sec");
+	let titles = rects(".tn-ql .ed-dr-sec > .t");
+	let rows = rects(".tn-ql .ed-dr-row");
+	let [sentence, short, unbroken] = titles[..] else {
+		panic!("expected all three comment titles");
+	};
+	assert!(short.h > 0.0 && sentence.h > short.h && unbroken.h > short.h);
+	assert_eq!(sections.len(), titles.len());
+	assert_eq!(rows.len(), titles.len());
+	for ((title, section), row) in titles.into_iter().zip(sections).zip(rows) {
+		assert!(title.y >= section.y && title.right() <= section.right(), "{title:?} in {section:?}");
+		assert!(title.bottom() <= row.y, "{title:?} overlaps {row:?}");
+	}
+}
+
+#[test]
+fn ignore_matches_stack_below_the_rules_on_narrow_screens() {
+	use std::fmt::Write as _;
+
+	let dir = tempfile::tempdir().expect("a folder");
+	let path = dir.path().join(".prettierignore");
+	let mut text = String::from(
+		"# Ensure Prettier is not automatically run by editors on unwanted files\n*.*\n",
+	);
+	for n in 0..40 {
+		writeln!(text, "build-{n}/").unwrap();
+	}
+	std::fs::write(&path, text).expect("an ignore file");
+
+	let mut session = window("files-rules-compact", 1280.0);
+	for line in ["ready", &format!("file open {path:?} tab"), "file wait"] {
+		run(&mut session, line);
+	}
+	let rects = |session: &mut Session<Tern>| {
+		let ui = &session.app().ui;
+		[".ed-dr-main", ".ed-dr-side", ".ed-dr-row.on"]
+			.map(|selector| ui.rect_now(ui.query_all(selector).unwrap()[0]).raw())
+	};
+	let [rules, matches, _] = rects(&mut session);
+	assert!(rules.right() <= matches.x && rules.y == matches.y);
+
+	for line in ["size 390 844", "phone"] {
+		run(&mut session, line);
+	}
+	let [rules, matches, _] = rects(&mut session);
+	assert!(rules.x == matches.x && rules.w == matches.w && rules.bottom() <= matches.y);
+	assert!(matches.h > 0.0);
+
+	run(&mut session, "click .ed-dr-row.on");
+	run(&mut session, "key End");
+	let [rules, _, selected] = rects(&mut session);
+	assert!(rules.y <= selected.y && selected.bottom() <= rules.bottom());
+	let ui = &session.app().ui;
+	let heading = ui.query_all(".ed-dr-h .big").unwrap()[0];
+	assert_eq!(ui.text_content(heading), "build-39/");
+}
+
+#[test]
 fn scrolling_past_files_does_not_open_a_preview_for_each_row() {
 	let mut session = files("files-scroll-preview", 1280.0);
 	run(&mut session, "files model 10000");

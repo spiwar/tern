@@ -1363,6 +1363,116 @@ fn images_naming_unheld_blobs_read_the_blob_cache_or_report_them_once() {
 	std::fs::remove_dir_all(&dir).expect("cleans up");
 }
 
+/// With [`Config::defer_blobs`], neither a restore nor a spliced chunk reads
+/// the cache: the terminal does once pumped, on either parser, says that there
+/// is something to draw and asks its far end for the rest.
+#[cfg(native)]
+#[test]
+fn a_mirror_deferring_blobs_looks_them_up_once_pumped() {
+	use std::time::{Duration, Instant};
+
+	use crate::{Inbox, Link, Terminal};
+
+	struct Wants(flume::Sender<Vec<String>>);
+	impl Link for Wants {
+		fn write(&mut self, _: &[u8]) {}
+
+		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+
+		fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
+
+		fn exit_status(&mut self) -> Option<i32> {
+			None
+		}
+
+		fn clear(&mut self) {}
+
+		fn want_blobs(&mut self, ids: Vec<String>) {
+			self.0.send(ids).expect("the test listens");
+		}
+	}
+
+	let dir = std::env::temp_dir().join(format!("tern-blob-defer-{}", std::process::id()));
+	let _ = std::fs::remove_dir_all(&dir);
+	std::fs::create_dir_all(&dir).expect("creates");
+	let cached = |bytes: &[u8]| {
+		let id = super::sha256_hex(bytes);
+		std::fs::write(dir.join(&id), bytes).expect("writes");
+		id
+	};
+	let above = cached(b"\x89PNG\r\n\x1a\n above the last prompt");
+	let below = cached(b"\x89PNG\r\n\x1a\n below the last prompt");
+	let missing = super::sha256_hex(b"never cached");
+	let mut s = Screen::with_config(20, 4, Config { surfaces: true, ..Config::default() });
+	s.set_surface_env(SurfaceEnv { enabled: true, ..SurfaceEnv::default() });
+	s.feed(&msg("o", &json!({"id": "s1"})));
+	s.feed(&msg(
+		"f",
+		&json!({"sf": "s1", "s": 1, "ops": [
+			["add", "main", "s1", null, {"id": "main", "k": "col", "c": [
+				{"id": "above", "k": "image", "p": {"blob": above}},
+				{"id": "prompt", "k": "text", "p": {"chatPart": "prompt", "text": "Look"}},
+				{"id": "missing", "k": "image", "p": {"blob": missing}},
+				{"id": "below", "k": "image", "p": {"blob": below}},
+			]}],
+		]}),
+	));
+	let archive =
+		FrozenSurfaceArchive::from_surface(surface_s1(&s), &HashMap::<String, f32>::new(), 1)
+			.expect("freezes");
+	let chunk = |index| archive.decode_chunk(index).expect("decodes");
+	let config = Config {
+		surfaces: true,
+		blob_cache: Some(dir.clone()),
+		defer_blobs: true,
+		..Config::default()
+	};
+	let holds = |term: &Terminal, id: &str| term.screen().surfaces().blob(id).is_some();
+	// Pumps until blob `id` is there; whether that pump had the UI draw.
+	let found = |term: &mut Terminal, id: &str| {
+		let deadline = Instant::now() + Duration::from_secs(10);
+		loop {
+			assert!(Instant::now() < deadline, "blob never read");
+			term.release();
+			let draw = term.pump();
+			if holds(term, id) {
+				return draw;
+			}
+			std::thread::yield_now();
+		}
+	};
+
+	for background in [false, true] {
+		let (sender, wanted) = flume::unbounded();
+		let term = |screen: Screen| {
+			let mut term = Terminal::remote(screen, Wants(sender.clone()), &Inbox::new());
+			assert!(term.backlogged(), "its owner pumps it for the blobs");
+			if background {
+				term.parse_in_background(stencil_thread::Wake::Noop);
+			}
+			term
+		};
+
+		let restored = Screen::restore(&s.save(), config.clone()).expect("restores");
+		assert!(restored.surfaces().blob(&above).is_none(), "restoring read the cache");
+		let mut mirror = term(restored);
+		assert!(found(&mut mirror, &below), "background: {background}");
+		assert!(holds(&mirror, &above));
+		mirror.pump();
+		assert_eq!(wanted.drain().collect::<Vec<_>>(), [[missing.clone()]]);
+
+		let mut paged = Screen::with_config(20, 4, config.clone());
+		let key = paged.load_hibernated_surface(&archive.header, &[chunk(1)]);
+		let mut paged = term(paged);
+		assert!(found(&mut paged, &below), "background: {background}");
+		assert!(paged.screen_mut().splice_surface_chunk(key, chunk(0)));
+		assert!(!holds(&paged, &above), "splicing read the cache");
+		assert!(found(&mut paged, &above), "background: {background}");
+		assert_eq!(wanted.drain().collect::<Vec<_>>(), [[missing.clone()]]);
+	}
+	std::fs::remove_dir_all(&dir).expect("cleans up");
+}
+
 #[test]
 fn every_kind_that_draws_blobs_has_them_sought_and_kept() {
 	use stencil_encoding::base64::{Engine as _, STANDARD};

@@ -41,7 +41,7 @@ use crate::view::Tern;
 use crate::{
 	attention::AttentionState,
 	session::{
-		Pane, Session, Tab,
+		Pane, Session, Space, Tab,
 		file::Where,
 		hosts::{HostId, LOCAL},
 	},
@@ -237,7 +237,7 @@ pub(crate) use window::carly::install_tasks as install_carly_tasks;
 pub use window::run_builtin;
 #[cfg(native)]
 pub use window::{
-	Window, editor_hover, files_button, focused_block, git_entry, load, locale_changed,
+	MenuEntry, Window, editor_hover, files_button, focused_block, git_entry, load, locale_changed,
 	notification_action, override_command, palette_commands, poll, reload, reload_one,
 	reviews_rendered, route_link, route_open, run_action, set_wake, settings_rendered, window_start,
 };
@@ -1262,6 +1262,41 @@ impl TabInput {
 			title: focus.map_or_default(Pane::label),
 			panes: tab.root.leaves().len(),
 			busy,
+		}
+	}
+}
+
+/// A session as `cx.session:sessions()` and `tern.chrome.session_item` see it.
+pub struct SessionInput {
+	/// The session.
+	pub id:      u64,
+	/// What the user calls it.
+	pub name:    String,
+	/// Its color label.
+	pub color:   Option<&'static str>,
+	/// Whether the window shows it.
+	pub current: bool,
+	/// Whether it is locked against closing.
+	pub locked:  bool,
+	/// Its tabs, in order.
+	pub tabs:    Vec<u64>,
+}
+
+impl SessionInput {
+	/// What `s` says about session `space`.
+	pub fn of(s: &Session, space: &Space) -> Self {
+		Self {
+			id:      space.id,
+			name:    space.name.clone(),
+			color:   space.color.map(|c| c.key()),
+			current: space.id == s.space,
+			locked:  space.locked,
+			tabs:    s
+				.tabs
+				.iter()
+				.filter(|t| t.space == space.id)
+				.map(|t| t.id)
+				.collect(),
 		}
 	}
 }

@@ -605,7 +605,18 @@ fn common(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	let p = Props(node.props());
 	let el = m.el;
 	let ui = &mut *cx.ui;
-	set_attr_opt(ui, el, "data-role", p.str("role"));
+	let role = p.str("role");
+	let plain = cx.env.plain_ask;
+	set_attr_opt(
+		ui,
+		el,
+		"data-role",
+		if plain {
+			role.and_then(crate::ask_deck::plain_role)
+		} else {
+			role
+		},
+	);
 	// A fleet part's state, for sheets (`omp-fleet.css`): a receipt's or
 	// addressee's `status`, a thread step's `state`.
 	// Other kinds keep these attributes their own.
@@ -652,14 +663,20 @@ fn common(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	let own = (node.kind() == Kind::Button)
 		.then(|| kinds::button::node_tooltip(node))
 		.flatten();
-	let title = if cx.st.chrome.hover.silences(el) {
+	let title = if plain && role == Some(crate::ask_deck::CARD) {
+		None
+	} else if cx.st.chrome.hover.silences(el) {
 		Some("")
 	} else {
 		own.as_deref().or_else(|| p.str("title"))
 	};
 	set_attr_opt(ui, el, "title", title);
 	set_attr_opt(ui, el, "aria-label", p.str("aria"));
-	ui.toggle_class(el, "sf-hidden", p.flag("hidden"));
+	ui.toggle_class(
+		el,
+		"sf-hidden",
+		p.flag("hidden") || plain && role.is_some_and(crate::ask_deck::plain_hidden),
+	);
 	let container = crate::transition::note(cx.st, node);
 	ui.toggle_class(el, "sf-transition", container);
 	let mut style = InlineStyle::new();

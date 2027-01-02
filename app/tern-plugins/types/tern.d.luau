@@ -6,7 +6,7 @@
 -- Budgets: every call into a plugin may run 2 s of Lua in the host half, 50 ms in the
 -- window half and 4 ms in chrome formatters and `available`; native calls (the `cx` API,
 -- `tern.fs`, `tern.kv`, starting a process, `require`'s compile) don't count, but a call
--- may take at most ten budgets of wall time with them. A call past either raises
+-- has ten budgets of CPU time and 100 of wall time (capped at 500 ms in windows). A trip raises
 -- `tern: <hook> exceeded <n> ms` and pauses that hook (every timer callback, say): 5 s, doubling
 -- for each trip within 10 min of the last pause's end, up to 5 min; due timer, process and fetch
 -- callbacks wait for the pause to end. Window halves hear `tern.on("budget")` as hooks pause and
@@ -322,7 +322,7 @@ export type PluginInfo = {
 export type RuntimeInfo = {
 	--- Operating system: `"macos"`, `"linux"`, `"windows"` or `"ios"`.
 	os: string,
-	--- True when Luau native codegen is active (false on iOS, in development builds and where unsupported).
+	--- True when Luau native codegen is active (false in window halves, on iOS, in development builds and where unsupported).
 	jit: boolean,
 }
 
@@ -1941,13 +1941,36 @@ export type TabMenuInfo = {
 export type TabItemDef = {
 	--- Id within the plugin (letters, digits, `_` and `-`).
 	id: string,
-	title: string,
+	--- Its label, or a function giving it each time the menu opens, without a cx (4 ms). An error hides the item.
+	title: string | ((info: TabMenuInfo) -> string),
 	--- Named icon (default and unknown: `puzzle`).
 	icon: string?,
 	--- Called when the menu opens, without a cx (4 ms). False or an error hides the item.
 	available: ((info: TabMenuInfo) -> boolean)?,
 	--- Runs without activating the pressed tab (50 ms).
 	run: (info: TabMenuInfo, cx: WindowCx) -> (),
+}
+
+--- The session menu when it opened.
+export type SessionMenuInfo = {
+	--- The session the user pressed, not necessarily the current one.
+	session: SessionInfo,
+	--- Display name of its host.
+	host: string,
+}
+
+--- Window only: an item after Tern's own in a session's context menu.
+export type SessionItemDef = {
+	--- Id within the plugin (letters, digits, `_` and `-`).
+	id: string,
+	--- Its label, or a function giving it each time the menu opens, without a cx (4 ms). An error hides the item.
+	title: string | ((info: SessionMenuInfo) -> string),
+	--- Named icon (default and unknown: `puzzle`).
+	icon: string?,
+	--- Called when the menu opens, without a cx (4 ms). False or an error hides the item.
+	available: ((info: SessionMenuInfo) -> boolean)?,
+	--- Runs without switching to the pressed session (50 ms).
+	run: (info: SessionMenuInfo, cx: WindowCx) -> (),
 }
 
 --- Window only: the window being titled, as a table of its state.
@@ -3676,6 +3699,9 @@ declare tern: {
 		tab_title: (fn: (tab: TabInfo) -> string?) -> (),
 		--- Window only: adds an action to tab context menus. Reusing an id replaces it in place; unloading removes it.
 		tab_item: (def: TabItemDef) -> (),
+		--- Window only: adds an action to session context menus (a session's sidebar heading, the tab strip's session
+		--- button, and Session in a strip tab's menu). Reusing an id replaces it in place; unloading removes it.
+		session_item: (def: SessionItemDef) -> (),
 		--- Window only: the window's title; nil keeps the default.
 		window_title: (fn: (win: WindowInfo) -> string?) -> (),
 		--- Window only: segments for the focused pane, shown in the widget bar's "Plugin segments" widget; nil

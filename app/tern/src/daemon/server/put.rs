@@ -130,7 +130,7 @@ fn write(target: &Path, chunk: &Chunk) -> io::Result<()> {
 	};
 	file.write_all(&chunk.bytes)?;
 	if chunk.done {
-		file.sync_all()?;
+		stencil_os::fs::sync(&file)?;
 		drop(file);
 		fs::rename(&part, target)?;
 	}

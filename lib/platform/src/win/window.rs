@@ -174,6 +174,8 @@ pub const WM_GLOBAL_INPUT: u32 = WM_APP + 8;
 /// Posted as the on-screen keyboard comes, changes and goes while the window
 /// is in full screen ([`TouchKeyboard::told`]).
 pub const WM_TOUCH_KEYBOARD: u32 = WM_APP + 9;
+/// Posted when a worker read the displays ([`Shared::displays_changed`]).
+pub const WM_DISPLAYS: u32 = WM_APP + 10;
 /// Timer id of [`Host::request_frame_after`].
 const FRAME_TIMER: usize = 1;
 /// Timer id of [`pinch::PAUSE_MS`], set while a touchpad pinch is under way.
@@ -628,7 +630,7 @@ pub fn open(options: &WindowOptions, app: Box<dyn App>) -> Rc<Shared> {
 	shared.place(options.size.as_dsize());
 	if let Some(at) = options.position.map(Vec2::as_dvec2) {
 		let frame = system::window_frame(hwnd);
-		system::set_window_frame(hwnd, DRect::from_origin_size(at, frame.size()));
+		shared.place_frame(DRect::from_origin_size(at, frame.size()));
 	}
 	shared.attach(app);
 	if options.visible {
@@ -1385,6 +1387,7 @@ impl Shared {
 			WM_WTSSESSION_CHANGE => self.session_changed(wparam),
 			WM_DWMCOLORIZATIONCOLORCHANGED => self.accent_changed(),
 			WM_DISPLAYCHANGE => self.displays_changed(),
+			WM_DISPLAYS => self.displays_read(),
 			_ if self.taskbar.is_button_created(msg) => self.taskbar.button_created(self.hwnd()),
 			#[cfg(feature = "tray")]
 			_ if msg == self.taskbar_created && msg != 0 => {
@@ -1850,10 +1853,10 @@ impl Shared {
 		let hwnd = self.hwnd();
 		match action {
 			Deferred::ContentSize(size) => self.set_content_size(size),
-			Deferred::Frame(frame) => system::set_window_frame(hwnd, frame),
+			Deferred::Frame(frame) => self.place_frame(frame),
 			Deferred::Position(at) => {
 				let size = system::window_frame(hwnd).size();
-				system::set_window_frame(hwnd, DRect::from_origin_size(at, size));
+				self.place_frame(DRect::from_origin_size(at, size));
 			},
 			Deferred::RestorePlace { size, at: [x, y], scale } => {
 				let dpi = (scale * BASE_DPI).round() as u32;

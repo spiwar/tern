@@ -168,7 +168,7 @@ impl Body {
 		match self {
 			Self::Program => tern_icons::Icon::Terminal,
 			Self::Browser(_) => tern_icons::Icon::Globe,
-			Self::File(block) => block.glyph().icon(),
+			Self::File(block) => block.icon(),
 			Self::Procs(_) => tern_icons::Icon::Activity,
 			Self::Git(_) => tern_icons::Icon::Branch,
 			Self::Sqlite(_) => tern_icons::Icon::Database,

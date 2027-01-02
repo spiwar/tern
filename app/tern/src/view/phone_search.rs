@@ -57,6 +57,8 @@ enum SearchAction {
 	Scope(Pick),
 	First,
 	Run(HitId),
+	ForgetRecent(HitId),
+	ClearRecent,
 }
 
 /// A scope of the search.
@@ -176,6 +178,21 @@ pub fn open(app: &mut Tern) {
 							run(app, i);
 						}
 					},
+					SearchAction::ForgetRecent(id) => {
+						if let Some(file) = s
+							.rows
+							.iter()
+							.find(|row| row.id == id)
+							.and_then(|row| row.found.recent_file(app))
+						{
+							app.files.forget_recent(&file);
+							relist(app);
+						}
+					},
+					SearchAction::ClearRecent => {
+						palette::clear_recent(app);
+						relist(app);
+					},
 				}
 			});
 			true
@@ -227,6 +244,12 @@ pub fn sync(app: &mut Tern) {
 	}
 }
 
+/// Lists again when the history or the walk's resolved directory changed.
+pub(super) fn relist(app: &mut Tern) {
+	app.phone_ui.bar.search.shown = None;
+	sync(app);
+}
+
 /// Lists what the query finds in the scope, unless it shows already.
 fn list(app: &mut Tern) {
 	let s = &app.phone_ui.bar.search;
@@ -265,6 +288,7 @@ fn list(app: &mut Tern) {
 		*occurrence += 1;
 	}
 	let parent = super::phone::drawer_parts(app).results;
+	let files = palette::files_found(app);
 	let s = &mut app.phone_ui.bar.search;
 	s.rows = rows;
 	s.shown = Some((query, pick, version, files));
@@ -312,7 +336,17 @@ fn results(doc: &mut Document, parent: NodeId, search: &Search) {
 			);
 		},
 		Part::Heading(_) => {
-			ui!(patch doc, node => <h3 class="dw-rg">{rows[i].found.group.as_str()}</h3>);
+			let row = &rows[i].found;
+			ui!(patch doc, node =>
+				<div class="dw-rg">
+					<h3>{row.group.as_str()}</h3>
+					if row.recent {
+						<button class="dw-recent-clear tp-press" type="button" on:click={SearchAction::ClearRecent}>
+							{tr!("core.palette.clear_recent")}
+						</button>
+					}
+				</div>
+			);
 		},
 		Part::Row(id) => hit(doc, node, &rows[i].found, id, i == 0),
 		Part::Empty => {
@@ -333,9 +367,7 @@ fn results(doc: &mut Document, parent: NodeId, search: &Search) {
 		parts,
 		|doc, parent, part, index| {
 			let node = doc.create(match part {
-				Part::Scopes => Tag::Div,
-				Part::Heading(_) => Tag::H3,
-				Part::Row(_) => Tag::Button,
+				Part::Scopes | Part::Heading(_) | Part::Row(_) => Tag::Div,
 				Part::Empty => Tag::P,
 			});
 			doc.append(parent, node);
@@ -351,28 +383,41 @@ fn hit(doc: &mut Document, node: NodeId, row: &Found, id: HitId, top: bool) {
 	let description = (!row.sub.is_empty())
 		.then(|| tr!("phone.search.result_description", label = &row.label, description = &row.sub));
 	let mut label = NodeId::default();
+	let mut detail = NodeId::default();
 	ui!(patch doc, node =>
-		<button class="dw-hit tp-press" class:top={top} type="button"
-			aria-label={description.as_deref().unwrap_or(&row.label)} on:click={SearchAction::Run(id)}>
-			<span class="dw-hi" aria-hidden="true"><AnyIcon props={row.icon}/></span>
-			<span class="dw-tx">
-				<span ref={&mut label} class="dw-tt"/>
-				<span class="dw-sub" hidden={row.sub.is_empty()}>{row.sub.as_str()}</span>
-			</span>
-		</button>
+		<div class="dw-result" class:top={top}>
+			<button class="dw-hit tp-press" type="button"
+				aria-label={description.as_deref().unwrap_or(&row.label)} on:click={SearchAction::Run(id)}>
+				<span class="dw-hi" aria-hidden="true"><AnyIcon props={row.icon}/></span>
+				<span class="dw-tx">
+					<span ref={&mut label} class="dw-tt"/>
+					<span ref={&mut detail} class="dw-sub" hidden={row.sub.is_empty()}/>
+				</span>
+			</button>
+			if row.recent {
+				<button class="dw-recent-remove tp-press" type="button"
+					aria-label={tr!("core.palette.remove_from_recent", name = row.label.as_str())}
+					on:click={SearchAction::ForgetRecent(id)}><i:x/></button>
+			}
+		</div>
 	);
-	// Marks are character indices, while the borrowed runs are UTF-8 byte
-	// slices.
-	let mut chars = row.label.char_indices().enumerate().peekable();
+	highlight(doc, label, &row.label, &row.marks);
+	highlight(doc, detail, &row.sub, &row.detail_marks);
+}
+
+/// Reconciles highlighted character runs without replacing unchanged text
+/// nodes.
+fn highlight(doc: &mut Document, label: NodeId, text: &str, marks: &[usize]) {
+	let mut chars = text.char_indices().enumerate().peekable();
 	let runs = std::iter::from_fn(|| {
 		let (index, (start, _)) = chars.next()?;
-		let marked = row.marks.contains(&index);
+		let marked = marks.contains(&index);
 		while chars
-			.next_if(|(i, _)| row.marks.contains(i) == marked)
+			.next_if(|(i, _)| marks.contains(i) == marked)
 			.is_some()
 		{}
-		let end = chars.peek().map_or(row.label.len(), |(_, (byte, _))| *byte);
-		Some((label, (start, marked), &row.label[start..end]))
+		let end = chars.peek().map_or(text.len(), |(_, (byte, _))| *byte);
+		Some((label, (start, marked), &text[start..end]))
 	});
 	doc.reconcile_children(
 		label,

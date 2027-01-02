@@ -96,7 +96,8 @@ impl View {
 				});
 			}
 			let rc = Rc::clone(&st);
-			// A click on a link opens it ([`State::link_click`]).
+			// A click on a link opens it ([`State::link_click`]); a finger's on a
+			// message shows its footer ([`crate::times::tap`]).
 			ui.on_event(el, EventKind::Click, move |doc, ev| {
 				let Ok(mut st) = rc.try_borrow_mut() else {
 					return;
@@ -104,6 +105,8 @@ impl View {
 				if let Some(open) = st.link_click(doc, ev) {
 					st.out.push(open);
 					ev.stop();
+				} else if el == main {
+					crate::times::tap(&mut st, doc, ev);
 				}
 			});
 		}
@@ -314,6 +317,8 @@ impl View {
 		// the change.
 		st.look.force |= st.host.phone != env.phone;
 		st.host.phone = env.phone;
+		st.look.force |= st.look.plain_ask != env.plain_ask;
+		st.look.plain_ask = env.plain_ask;
 		// Lost with its program, every clock redraws at the count it stopped at.
 		let lost = env.surfaces.lost();
 		st.look.force |= st.host.lost_at.is_some() != lost;
@@ -464,6 +469,11 @@ impl View {
 			st.look.force = true;
 			changed = true;
 		}
+		// A class on the regions or the last messages: nothing redraws.
+		if st.look.times != env.times {
+			st.look.times = env.times;
+			changed = true;
+		}
 		// The intro is the regions' class alone: nothing redraws.
 		if st.look.intro != env.intro {
 			st.look.intro = env.intro;
@@ -518,6 +528,7 @@ impl View {
 			env.theme_markdown.then_some("sf-md-theme"),
 			expand_thoughts.then_some("sf-thoughts-open"),
 			env.wrap_code.then_some("sf-wrap-code"),
+			env.times.class(),
 			fresh.then_some("sf-fresh"),
 			env.compact.then_some("sf-compact"),
 			st.look.skin.map(Chat::class),
@@ -625,6 +636,7 @@ impl View {
 				}
 			}
 		}
+		changed |= crate::times::sync(&mut cx);
 		// After the editors matched their expectations against the frame.
 		if drew.is_some() {
 			program_drew(&mut cx);
@@ -891,6 +903,7 @@ impl View {
 				&& (surface.doc().get("main").is_some() || cx.st.nodes.contains_key("main"))
 			{
 				changed |= sync_region(&mut cx, "main", main, reflow);
+				changed |= crate::times::sync(&mut cx);
 				crate::transition::collect(&mut cx);
 			}
 			changed |= sync_slot(&mut cx);

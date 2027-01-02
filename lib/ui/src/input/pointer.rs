@@ -3,7 +3,8 @@
 //! default actions (focus, caret placement, selection), canceled presses
 //! and the cursor. Touch contacts neither hover nor move the cursor, and a
 //! touch press places a field's caret but starts no selection drag (see
-//! [`super::touch`] for what a finger does beyond that).
+//! [`super::touch`] for what a finger does beyond that). A pen that touches
+//! the screen hovers only until its contact ends ([`lifted`]).
 
 use super::{
 	ChainKind, Cursor, Drag, Event, EventKind, Modifiers, Pointer, PointerButton, PointerType,
@@ -474,8 +475,15 @@ fn common_ancestor(doc: &Document, a: NodeId, b: NodeId) -> Option<NodeId> {
 /// (and `DblClick` on a second click) at the common ancestor of the press and
 /// release targets, unless the press started a drag out of the window or was
 /// denied its click (a prevented [`EventKind::ForceClick`], a touch that
-/// moved past the slop or long-pressed, [`Document::deny_click`]).
-pub(super) fn up(doc: &mut Document, hit: Option<NodeId>, mut p: PointerInput) -> bool {
+/// moved past the slop or long-pressed, [`Document::deny_click`]). A pen that
+/// touched the screen then stops hovering ([`lifted`]).
+pub(super) fn up(doc: &mut Document, hit: Option<NodeId>, p: PointerInput) -> bool {
+	let ran = release(doc, hit, p);
+	lifted(doc, &p) || ran
+}
+
+/// [`up`] before the pen leaves.
+fn release(doc: &mut Document, hit: Option<NodeId>, mut p: PointerInput) -> bool {
 	if covered_capture(doc, p.pointer.id) {
 		return cancel(doc, p.pointer.id);
 	}
@@ -590,7 +598,15 @@ pub(super) fn cancel(doc: &mut Document, id: u32) -> bool {
 	if !p.touch() {
 		update_cursor(doc, press.pos);
 	}
-	ran
+	lifted(doc, &p) || ran
+}
+
+/// The contact of `p` ended: a pen that touches the screen
+/// ([`crate::HostCaps::direct_pens`]) points at nothing any more, so content
+/// scrolled under its last position must not hover. A pen still in range
+/// hovers again with its next move. Returns whether a handler ran.
+fn lifted(doc: &mut Document, p: &PointerInput) -> bool {
+	p.pointer.kind == PointerType::Pen && doc.direct(p.pointer) && left(doc, p)
 }
 
 /// An ancestor won this contact. Only descendants that lost the press
@@ -686,13 +702,18 @@ pub(super) fn raw(doc: &mut Document, kind: EventKind, target: NodeId, p: Pointe
 /// keeps its cursor (the drag goes on outside the window).
 pub(super) fn leave(doc: &mut Document) -> bool {
 	let pos = doc.input.pointer.unwrap_or(Vec2::ZERO);
-	let ran = hover(doc, None, &PointerInput::at(pos, Modifiers::default()));
+	left(doc, &PointerInput::at(pos, Modifiers::default()))
+}
+
+/// Pointer `p` points at nothing any more: [`leave`] with its details.
+fn left(doc: &mut Document, p: &PointerInput) -> bool {
+	let ran = hover(doc, None, p);
 	if !matches!(doc.input.drag, Some(Drag::Thumb { .. })) {
 		scrollbar::hold(doc, None);
 	}
 	doc.input.hovered_pseudo = None;
 	doc.input.cursor =
-		explicit_capture(doc).map_or(Cursor::Default, |n| cursor_for(doc, n, None, pos));
+		explicit_capture(doc).map_or(Cursor::Default, |n| cursor_for(doc, n, None, p.pos));
 	doc.input.pointer = None;
 	ran
 }

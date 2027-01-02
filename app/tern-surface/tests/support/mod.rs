@@ -14,7 +14,7 @@ use stencil_ui::{
 };
 use tern_icons::Icon;
 use tern_surface::{
-	Chat, ChatWidth, Checkout, Env, Hosts, Intro, Output, Place, Pull, Tags, View,
+	Chat, ChatWidth, Checkout, Env, Hosts, Intro, MessageTimes, Output, Place, Pull, Tags, View,
 	view::{DESIGN_FONT, TAB_WIDTH},
 };
 
@@ -48,6 +48,8 @@ pub struct Pane {
 	pub seq:             u64,
 	/// The chat style synced with.
 	pub chat:            Chat,
+	/// Which messages show their footer unhovered (Tern's "Message times").
+	pub times:           MessageTimes,
 	/// The interface font size synced with (px; drives region CSS `zoom`).
 	pub ui_font:         f32,
 	/// The terminal's font size synced with (px).
@@ -58,6 +60,8 @@ pub struct Pane {
 	pub tab_width:       u8,
 	/// Tern's Edits setting on Split ([`tern_surface::Env::split_diffs`]).
 	pub split_diffs:     bool,
+	/// Draw swipe-card asks as plain forms.
+	pub plain_ask:       bool,
 	/// Animation clock in milliseconds.
 	pub now:             f64,
 	/// Thoughts stay open (Tern's thinking "Inline"): with [`Self::work`],
@@ -157,12 +161,14 @@ impl Pane {
 			beside: None,
 			seq: 0,
 			chat: Chat::Reader,
+			times: MessageTimes::OnDemand,
 			// The sheets' own size: no zoom by default, so their px are window px.
 			ui_font: DESIGN_FONT,
 			font: DESIGN_FONT,
 			cell: Size::new(7.2, 17.0),
 			tab_width: TAB_WIDTH,
 			split_diffs: false,
+			plain_ask: false,
 			now: 0.0,
 			thoughts: false,
 			thought_lines: 1,
@@ -324,6 +330,7 @@ impl Pane {
 			sized_headings:    false,
 			theme_markdown:    false,
 			split_diffs:       self.split_diffs,
+			plain_ask:         self.plain_ask,
 			tab_width:         self.tab_width,
 			fold_work:         self.work,
 			fold_finished:     self.finished,
@@ -353,6 +360,7 @@ impl Pane {
 				git:     self.git.as_ref(),
 			},
 			chat_width:        ChatWidth::Standard,
+			times:             self.times,
 			intro:             Intro::default(),
 			settings_window:   self.window_settings,
 			native_editing:    true,

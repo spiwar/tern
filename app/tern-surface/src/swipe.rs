@@ -262,8 +262,22 @@ struct Thrown {
 /// its pointer handlers once.
 pub fn props(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	let id = node.id();
-	let sides = Props(node.props())
+	let p = Props(node.props());
+	let plain_card = cx.env.plain_ask && p.str("role") == Some(crate::ask_deck::CARD);
+	if plain_card {
+		let sw = &mut cx.st.chrome.swipe;
+		if let Some((_, anim)) = sw.spring.take_if(|(el, _)| *el == m.el) {
+			cx.ui.anim_cancel(anim);
+		}
+		if let Some(t) = sw.thrown.take_if(|t| t.el == m.el) {
+			cx.ui.anim_cancel(t.anim);
+			cx.ui.remove_class(m.el, "sf-thrown");
+			cx.ui.remove_attr(m.el, "data-swipe");
+		}
+	}
+	let sides = p
 		.obj("actions")
+		.filter(|_| !plain_card)
 		.and_then(|a| a.obj("swipe"))
 		.map(|s| {
 			Sides(Side::ALL.map(|side| {

@@ -33,7 +33,7 @@ use stencil_kit::{Switch, SwitchAction, prefs::actions};
 use stencil_ui::Event;
 use stencil_ui::{Document, EventKind, NodeId, Tag, ui};
 use tern_icons::Icon;
-use tern_surface::Chat;
+use tern_surface::{Chat, MessageTimes};
 
 use super::{At, TernPrefsModel};
 #[cfg(desktop)]
@@ -47,9 +47,8 @@ use crate::{
 	view::{commands::Command, keymap::command_label as key, menus},
 };
 
-/// The agents section the host rows edit: the focused tab's host's, which
-/// runs the agents typed in its shells (all but the notifications are host
-/// preferences: [`crate::settings::side`]).
+/// The agent settings for the focused tab’s host, which runs the agents
+/// typed in its shells.
 #[cfg(desktop)]
 fn host_agents(model: &mut TernPrefsModel) -> &mut AgentSettings {
 	&mut super::remote::settings(model, At::Host).agents
@@ -427,9 +426,9 @@ fn live_voice(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel)
 	);
 }
 
-/// Chat: how omp's chat transcripts read (style, agent work, thoughts) and
-/// the composer's context line and folding, mapped into the surface's env by
-/// [`crate::view::surface`].
+/// Chat: how chat transcripts read (style, message times, agent work, thoughts)
+/// and the composer's context line and folding, mapped into the surface's env
+/// by [`crate::view::surface`].
 fn chat(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.agents.chat"));
 	let chats = Chat::ALL.map(|c| (c, c.label()));
@@ -444,6 +443,29 @@ fn chat(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 		&chats,
 		|s| s.surface_chat,
 		|s, v| s.surface_chat = v,
+	);
+	let times = MessageTimes::ALL.map(|t| (t, t.label()));
+	let times = times.each_ref().map(|(t, label)| (*t, label.as_ref()));
+	segmented(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.message_times"),
+		&stencil_i18n::tr!("prefs.agents.message_times_detail"),
+		&times,
+		|s| s.message_times,
+		|s, v| s.message_times = v,
+	);
+	switch(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.ask_swipe_cards"),
+		&stencil_i18n::tr!("prefs.agents.ask_swipe_cards_detail"),
+		|s| s.agents.ask_swipe_cards,
+		|s, v| s.agents.ask_swipe_cards = v,
 	);
 	switch(
 		doc,

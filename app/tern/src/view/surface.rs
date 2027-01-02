@@ -90,8 +90,8 @@ use stencil_termview::{Align, Cover, Fit, Grid, GridHandle, Target};
 use stencil_ui::{Document, EventKind, Key, KeyPress, Modifiers, NodeId, ui};
 use stencil_window::grammar::{Arg, Grammar};
 use tern_surface::{
-	Caption, CaptionState, Chat, ChatWidth, EditOp, Edited, Env, Hosts, Intro, Output, Ran, RunId,
-	Shell, View,
+	Caption, CaptionState, Chat, ChatWidth, EditOp, Edited, Env, Hosts, Intro, MessageTimes, Output,
+	Ran, RunId, Shell, View,
 	find::{Hit, Query},
 	view::DoubleLeft,
 };
@@ -279,6 +279,8 @@ struct Look {
 	pub theme_markdown:    bool,
 	/// Diffs without a program `mode` go side by side when wide.
 	pub split_diffs:       bool,
+	/// omp's swipe decks use plain answer controls.
+	pub plain_ask:         bool,
 	/// Columns per tab stop in code and diffs.
 	pub tab_width:         u8,
 	/// Runs of tool calls and thoughts fold under one head.
@@ -300,6 +302,8 @@ struct Look {
 	pub chat:              Chat,
 	/// How wide Spine's column runs.
 	pub chat_width:        ChatWidth,
+	/// Which messages show their footer unhovered.
+	pub times:             MessageTimes,
 	/// How an empty Reader chat opens; `None` (Random): each chat draws its
 	/// own ([`crate::settings::random_intro`]).
 	pub intro:             Option<Intro>,
@@ -368,6 +372,7 @@ impl Look {
 			sized_headings: app.session.settings.headings() == crate::settings::Headings::Sized,
 			theme_markdown: app.session.settings.md_colors() == crate::settings::MarkdownColors::Theme,
 			split_diffs: app.session.settings.surface_diffs == DiffLayout::Split,
+			plain_ask: !app.session.settings.agents.ask_swipe_cards,
 			tab_width: app.session.settings.surface_tab_width,
 			fold_work: app.session.settings.surface_fold_work,
 			fold_finished: app.session.settings.surface_fold_finished,
@@ -379,6 +384,7 @@ impl Look {
 				== crate::settings::ComposerText::Markdown,
 			chat: app.session.settings.surface_chat,
 			chat_width: app.session.settings.chat_width,
+			times: app.session.settings.message_times,
 			intro: app
 				.session
 				.settings
@@ -1043,6 +1049,7 @@ fn env<'a>(
 		sized_headings: cx.sized_headings,
 		theme_markdown: cx.theme_markdown,
 		split_diffs: cx.split_diffs,
+		plain_ask: cx.plain_ask,
 		tab_width: cx.tab_width,
 		fold_work: cx.fold_work,
 		fold_finished: cx.fold_finished,
@@ -1051,6 +1058,7 @@ fn env<'a>(
 		wrap_code: cx.wrap_code,
 		chat: cx.chat,
 		chat_width: cx.chat_width,
+		times: cx.times,
 		intro: cx.intro.unwrap_or_else(|| random_intro(pane.id)),
 		settings_window: cx.settings_window,
 		focused: pane.focused,

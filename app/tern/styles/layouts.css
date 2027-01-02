@@ -285,56 +285,73 @@
 		html:is(.lay-tiles, .lay-float) & {
 			--tb-grp: 12px;
 		}
+		/* each button's place along the group, which its plate rests at and the others' come from while it is hovered. The
+	   Agent Inspector's button stands second, and only while offered: what follows it moves on by --hp-insp */
+		.tb-in {
+			--hp-insp: 0px;
+			--hp-right: calc(var(--hp-d) + var(--hp-insp));
+			--hp-down: calc(2 * var(--hp-d) + var(--hp-insp));
+			--hp-find: calc(3 * var(--hp-d) + var(--hp-insp) + var(--tb-grp));
+			--hp-cmdk: calc(4 * var(--hp-d) + var(--hp-insp) + var(--tb-grp));
+			--hp-prefs: calc(5 * var(--hp-d) + var(--hp-insp) + 2 * var(--tb-grp));
+			/* the bell stands 2px further off the tools than they do off each other (inbox.css) */
+			--hp-bell: calc(6 * var(--hp-d) + var(--hp-insp) + 2 * var(--tb-grp) + 2px);
+			&:has(> .tb-tools > .tn-insp-t.offered) {
+				--hp-insp: var(--hp-d);
+			}
+		}
 		.tb-tools > .icon-btn {
-			&:nth-child(2) {
-				--hp-x: var(--hp-d);
+			&.tb-split {
+				--hp-x: var(--hp-right);
 			}
-			&:nth-child(3) {
-				--hp-x: calc(2 * var(--hp-d));
+			&.tb-split-down {
+				--hp-x: var(--hp-down);
 			}
-			&:nth-child(4) {
-				--hp-x: calc(3 * var(--hp-d) + var(--tb-grp));
+			&.tb-find {
+				--hp-x: var(--hp-find);
 				--hp-lead: var(--tb-grp);
 				margin-left: var(--tb-grp);
 			}
-			&:nth-child(5) {
-				--hp-x: calc(4 * var(--hp-d) + var(--tb-grp));
+			&.tb-cmdk {
+				--hp-x: var(--hp-cmdk);
 			}
-			&:nth-child(6) {
-				--hp-x: calc(5 * var(--hp-d) + 2 * var(--tb-grp));
+			&.tb-prefs {
+				--hp-x: var(--hp-prefs);
 				--hp-lead: var(--tb-grp);
 				margin-left: var(--tb-grp);
 			}
 		}
-		/* the bell stands 2px further off the tools than they do off each other (inbox.css) */
 		.tb-in > .tn-ib-badge {
 			--hp-lead: 2px;
-			--hp-x: calc(6 * var(--hp-d) + var(--hp-lead) + 2 * var(--tb-grp));
+			--hp-x: var(--hp-bell);
 		}
 		.tb-in:has(> .tb-tools > .icon-btn:hover) {
 			--hp-out: 0s;
 			--hp-to: 0px;
-			&:has(> .tb-tools > .icon-btn:nth-child(2):hover) {
+			&:has(> .tb-tools > .tn-insp-t:hover) {
 				--hp-to: var(--hp-d);
 			}
-			&:has(> .tb-tools > .icon-btn:nth-child(3):hover) {
-				--hp-to: calc(2 * var(--hp-d));
+			&:has(> .tb-tools > .tb-split:hover) {
+				--hp-to: var(--hp-right);
 			}
-			&:has(> .tb-tools > .icon-btn:nth-child(4):hover) {
-				--hp-to: calc(3 * var(--hp-d) + var(--tb-grp));
+			&:has(> .tb-tools > .tb-split-down:hover) {
+				--hp-to: var(--hp-down);
 			}
-			&:has(> .tb-tools > .icon-btn:nth-child(5):hover) {
-				--hp-to: calc(4 * var(--hp-d) + var(--tb-grp));
+			&:has(> .tb-tools > .tb-find:hover) {
+				--hp-to: var(--hp-find);
 			}
-			&:has(> .tb-tools > .icon-btn:nth-child(6):hover) {
-				--hp-to: calc(5 * var(--hp-d) + 2 * var(--tb-grp));
+			&:has(> .tb-tools > .tb-cmdk:hover) {
+				--hp-to: var(--hp-cmdk);
+			}
+			&:has(> .tb-tools > .tb-prefs:hover) {
+				--hp-to: var(--hp-prefs);
 			}
 		}
 		html:is(.lay-tiles, .lay-float):not(.tn-update, .tn-cloud)
 			&
 			.tb-in:has(> .tn-ib-badge:hover) {
 			--hp-out: 0s;
-			--hp-to: calc(6 * var(--hp-d) + 2px + 2 * var(--tb-grp));
+			--hp-to: var(--hp-bell);
 		}
 	}
 	/* a pane header's buttons (stage.css), 24px and 8px apart: float, zoom and
@@ -380,7 +397,10 @@
    pill stretches out of it, the icons arriving one after another; the two
    halves read as one neutral well, the tab bar's ink, not the accent. It
    folds back in half the time, its icons together; an icon's tint never
-   waits on the stagger */
+   waits on the stagger.
+   Where it finds the room it stands over the bar (.over, anchored to +), so
+   no tab moves as it comes and goes: over the bar's empty end, or, with +
+   at that end, over the last tabs (.back), mirrored and opaque */
 	#tabbar {
 		--tb-strip-bg: var(--fill-2);
 		--tb-strip-edge: var(--l2);
@@ -395,7 +415,17 @@
 				.ico {
 					animation: tbLeadIn 0.3s var(--out);
 				}
+				&.back {
+					border-radius: 0 calc(var(--tb-btn) / 2) calc(var(--tb-btn) / 2) 0;
+					box-shadow:
+						inset -1px 0 0 var(--tb-strip-edge),
+						inset 0 1px 0 var(--tb-strip-edge),
+						inset 0 -1px 0 var(--tb-strip-edge);
+				}
 			}
+		}
+		:is(.tb-add, .tb-blocks).back {
+			--tb-strip-bg: var(--bg-6);
 		}
 		.tb-blocks {
 			flex: none;
@@ -442,6 +472,25 @@
 					background-color 0.15s var(--ease);
 				&.off {
 					display: none;
+				}
+			}
+			&.over {
+				z-index: 1;
+				margin: 0;
+			}
+			&.back {
+				flex-direction: row-reverse;
+				border-radius: calc(var(--tb-btn) / 2) 0 0 calc(var(--tb-btn) / 2);
+				background: var(--tb-strip-bg);
+				&.open {
+					padding: 0 3px 0 5px;
+					box-shadow:
+						inset 1px 0 0 var(--tb-strip-edge),
+						inset 0 1px 0 var(--tb-strip-edge),
+						inset 0 -1px 0 var(--tb-strip-edge);
+				}
+				&:not(.open) .tb-blk {
+					transform: translateX(8px) scale(0.85);
 				}
 			}
 			&.open .tb-blk {
@@ -881,8 +930,12 @@
 			gap: 10px;
 			margin-right: 10px;
 			border-radius: 10px;
+			/* the margins take back the clear edge round its tiles (deck.css .tn-dk-c) */
+			.tn-tab-icon {
+				margin-inline: -1px;
+			}
 			.tn-dk {
-				--dk: 20px;
+				--dk: 28px;
 			}
 			/* the title and path give way last: see the side list's .keys (tabs.css) */
 			.tx {

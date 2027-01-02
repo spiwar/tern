@@ -129,6 +129,10 @@ pub struct EmbeddedPreview {
 	mode:       Option<Mode>,
 	/// Detected `stencil_code::Kind`.
 	pub kind:   Kind,
+	/// The file's size in bytes, once read (its card's).
+	size:       Option<u64>,
+	/// When it last changed, for a kind shown as its card.
+	changed:    Option<String>,
 	/// Sequence number guarding async fetches.
 	seq:        u64,
 	/// Whether loading has finished.
@@ -186,6 +190,8 @@ impl EmbeddedPreview {
 			copy: None,
 			mode: None,
 			kind: Kind::Code,
+			size: None,
+			changed: None,
 			seq: 0,
 			loaded: true,
 			ready: None,
@@ -252,6 +258,8 @@ pub fn show_file(app: &mut Tern, pane_id: u64, target: &FileRef) {
 		pv.copy = None;
 		pv.mode = None;
 		pv.kind = kind;
+		pv.size = None;
+		pv.changed = None;
 		*pv.doc.borrow_mut() = None;
 		pv.ready = None;
 		pv.reading = None;
@@ -398,12 +406,19 @@ fn on_fetched(
 	app: &mut Tern,
 	pane_id: u64,
 	target: &FileRef,
-	result: Result<(Kind, u64, file::PreviewData), Failure>,
+	result: Result<file::Previewed, Failure>,
 ) {
-	let (kind, size, data) = match result {
-		Ok(result) => result,
+	let file::Previewed { kind, size, modified, data } = match result {
+		Ok(found) => found,
 		Err(err) => return set_status(app, pane_id, Load::Failed(err), None),
 	};
+	if let Some(v) = app
+		.stage
+		.registered_mut::<crate::view::explorer::ExplorerView>(pane_id)
+	{
+		v.preview.size = Some(size);
+		v.preview.changed = modified;
+	}
 	let bytes = match data {
 		file::PreviewData::Bytes(bytes) => bytes,
 		file::PreviewData::Player(copy) => {
@@ -440,6 +455,17 @@ fn on_fetched(
 				});
 			}
 			return set_status(app, pane_id, Load::Ready, None);
+		},
+		file::PreviewData::Pages(pages) => {
+			set_status(app, pane_id, Load::Ready, None);
+			if let Some(handle) = app
+				.stage
+				.registered::<crate::view::explorer::ExplorerView>(pane_id)
+				.and_then(|v| v.preview.view)
+			{
+				handle.with_view(&mut app.ui, |ui, fv| fv.show_pages(ui, &pages));
+			}
+			return;
 		},
 		file::PreviewData::TooLarge => {
 			return set_status(
@@ -579,6 +605,8 @@ fn set_status(app: &mut Tern, pane_id: u64, load: Load, note: Option<String>) {
 			path: target.path.to_string_lossy().into_owned(),
 			load,
 			read_only: Some(tr!("files_carly.explorer.preview").into_owned()),
+			size: pv.size,
+			modified: pv.changed.clone(),
 			..Status::default()
 		};
 		handle.with_view(ui, |ui, fv| fv.status(ui, &status, now));

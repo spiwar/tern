@@ -788,10 +788,12 @@ impl ComputedStyle {
 		node: Node<'_, '_>,
 		parent: &Self,
 		units: &UnitsContext,
+		color_scheme: Scheme,
 	) -> Self {
 		let media = parent.media.unwrap_or_else(|| MediaEnv {
 			width: units.viewport.w,
 			height: units.viewport.h,
+			color_scheme,
 			..MediaEnv::default()
 		});
 		if index.rules.is_empty() {
@@ -1818,7 +1820,7 @@ mod tests {
 			.take_while(Node::is_element)
 			.collect();
 		for node in chain.into_iter().rev() {
-			style = ComputedStyle::resolve(index, node, &style, &units);
+			style = ComputedStyle::resolve(index, node, &style, &units, Scheme::Light);
 			if node.parent_element().is_none() {
 				units.root_font_size = style.font_size();
 			}

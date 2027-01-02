@@ -6,17 +6,15 @@
 //
 // Every tile shares the body of Tern's own app icon (`app/tern/assets/icon`): a squircle with
 // continuous corners filled top to bottom with its two colors and lit from above, its artwork
-// lifted off the background by a soft shadow, and no outline but a faint rim. The shell's tile is
-// Tern's icon itself. Art is drawn on a 64-unit square and scaled into the set's 16-unit grid.
+// lifted off the background by a soft shadow, and no outline but a faint rim. The shell keeps
+// its original Tern mark. Art is drawn on a 64-unit square and scaled into the set's 16-unit grid.
 // The files never paint with `currentColor`, so the icon set draws them in their own colors
 // (`IconStyle::Color`). Tiles this script no longer makes are deleted.
-import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const SVG = join(ROOT, 'app', 'tern-icons', 'svg');
-/** Tern's app icon drawn for 16-32 px, on Apple's 1024 grid (body 100-924). */
-const TERN_ICON = join(ROOT, 'app', 'tern', 'assets', 'icon', 'tern-small.svg');
 const PREFIX = 'tile-';
 /** The artboard's side, in art units. */
 const SIZE = 64;
@@ -24,10 +22,13 @@ const SIZE = 64;
 const RADIUS = 14.4;
 const SMOOTHING = 0.6;
 
+/** One gradient stop color, or a pair for light and dark appearance. */
+type StopColor = string | [light: string, dark: string];
+
 /** One tile. */
 type Tile = {
    /** Background colors, top to bottom (top left to bottom right with `diag`). */
-   bg: [string, string];
+   bg: [StopColor, StopColor];
    diag?: boolean;
    /** `<defs>` the art references (`#w` and `#bg` are always there). */
    defs?: string;
@@ -75,7 +76,7 @@ const SQUIRCLE = squircle(SIZE, RADIUS, SMOOTHING);
 /** A linear gradient: `stops` as `[offset, color, opacity?]`, top to bottom unless `to` says. */
 function linear(
    id: string,
-   stops: [number, string, number?][],
+   stops: [number, StopColor, number?][],
    to: { x1: number; y1: number; x2: number; y2: number; user?: boolean } = {
       x1: 0,
       y1: 0,
@@ -87,7 +88,11 @@ function linear(
    const body = stops
       .map(([offset, color, opacity]) => {
          const alpha = opacity === undefined ? '' : ` stop-opacity="${opacity}"`;
-         return `<stop offset="${offset}" stop-color="${color}"${alpha}/>`;
+         if (typeof color === 'string') {
+            return `<stop offset="${offset}" stop-color="${color}"${alpha}/>`;
+         }
+         const [light, dark] = color;
+         return `<stop offset="${offset}" stop-color="${dark}" style="stop-color:light-dark(${light},${dark})"${alpha}/>`;
       })
       .join('');
    return `<linearGradient id="${id}"${units} x1="${to.x1}" y1="${to.y1}" x2="${to.x2}" y2="${to.y2}">${body}</linearGradient>`;
@@ -145,25 +150,34 @@ const ROUND = 'fill="none" stroke-linecap="round" stroke-linejoin="round"';
 /** omp's mark (`app-omp.svg`), on its 16-unit grid. */
 const OMP = 'M1.45 2.55h13.1v2.18h-3.28v8.72H9.09V4.73H6.91v4.36H4.73V4.73H1.45z';
 
-/** Tern's mark (the tern over the horizon cursor) and its `#ink` gradient, from its app icon. */
-function ternMark(): { defs: string; art: string } {
-   const icon = readFileSync(TERN_ICON, 'utf8');
-   const ink = icon.match(/<linearGradient id="ink"[\s\S]*?<\/linearGradient>/)?.[0];
-   const mark = icon.match(/<g fill="url\(#ink\)"[\s\S]*?<\/g><rect[^>]*\/><\/g>/)?.[0];
-   if (!ink || !mark) {
-      throw new Error(`${TERN_ICON}: no #ink gradient or ink-filled mark`);
-   }
-   // The icon's body, 100-924 on its grid, onto the tile's.
-   return { defs: ink, art: `<g transform="scale(${n(SIZE / 824)}) translate(-100 -100)">${mark}</g>` };
-}
-const TERN = ternMark();
+/** The Shell tile's original bird and horizon cursor, on the old 1024-unit app icon grid. */
+const WING = 'M518 448C486 368 446 312 396 300C328 284 248 314 158 392C248 364 318 362 376 378C434 394 478 452 518 548Z';
+const SHELL_MARK =
+   `<g transform="scale(${n(SIZE / 824)}) translate(-100 -100)">` +
+   '<g fill="url(#ink)" stroke="url(#ink)" stroke-width="40" stroke-linejoin="round">' +
+   '<g transform="translate(482 442) scale(1) translate(-512 -512) rotate(-10 512 470)">' +
+   `<path d="${WING}"/><path d="${WING}" transform="matrix(-1 0 0 1 1024 0)"/>` +
+   '<path d="M512 452C536 452 548 486 546 520C544 556 530 584 512 596C494 584 480 556 478 520C476 486 488 452 512 452Z"/>' +
+   '</g><rect x="384" y="704" width="320" height="64" rx="12" stroke-width="0"/></g></g>';
 
 const TILES: Record<string, Tile> = {
-   // ---- the shell (Tern's own icon) and programs Tern doesn't know
+   // ---- the shell and programs Tern doesn't know
    shell: {
-      bg: ['#222222', '#070707'],
-      defs: TERN.defs,
-      art: TERN.art,
+      bg: [
+         ['#fafafa', '#222222'],
+         ['#dedede', '#070707'],
+      ],
+      defs:
+         '<style>svg{color-scheme:light dark}</style>' +
+         linear(
+            'ink',
+            [
+               [0, ['#353535', '#ffffff']],
+               [1, ['#1c1c1c', '#e4e4e4']],
+            ],
+            { x1: 0, y1: 250, x2: 0, y2: 700, user: true },
+         ),
+      art: SHELL_MARK,
    },
    exec: {
       bg: ['#a6acb5', '#5c626b'],

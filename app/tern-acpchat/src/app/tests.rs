@@ -39,6 +39,7 @@ use crate::{
 };
 
 mod btw;
+mod history;
 mod news;
 mod picks;
 mod selection;

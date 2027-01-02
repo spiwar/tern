@@ -49,6 +49,7 @@ ruzstd.workspace = true
 serde_json.workspace = true
 snap.workspace = true
 stencil-archive.workspace = true
+stencil-os.workspace = true
 stencil-thread.workspace = true
 
 [dev-dependencies]

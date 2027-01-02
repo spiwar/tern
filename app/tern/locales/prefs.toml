@@ -22230,6 +22230,12 @@ vi = "Cách cuộc trò chuyện của omp hiển thị: Reader trong cột căn
 zh-Hans = "设置 omp 对话的显示方式：阅读视图采用居中栏，时间线视图按步骤排列，控制台视图沿用 omp 自带的终端样式。"
 zh-Hant = "設定 omp 對話的顯示方式：閱讀檢視採用居中欄，時間線檢視按步驟排列，主控台檢視沿用 omp 自帶的終端機樣式。"
 
+[prefs.agents.message_times]
+en = "Message times"
+
+[prefs.agents.message_times_detail]
+en = "Which messages keep their time and usage line on screen; hover or tap any other to see its line."
+
 [prefs.appearance.chat_width]
 en = "Chat width"
 ar = "عرض المحادثة"
@@ -22544,6 +22550,12 @@ ur = "omp کے تحریری خانے کے اوپر ایک لکیر جو گفتگ
 vi = "Dòng dọc theo đỉnh ô soạn thảo của omp đầy dần khi cuộc trò chuyện dùng cửa sổ ngữ cảnh của nó; nhấp vào đó để xem cái gì làm đầy nó. Khi tắt, ô soạn thảo không vẽ dòng nào."
 zh-Hans = "omp 输入区顶部的用量条会随对话占用上下文窗口而逐渐填满。点击可查看占用明细。关闭后不显示用量条。"
 zh-Hant = "omp 輸入區頂部的用量條會隨對話佔用上下文視窗而逐漸填滿。點選可檢視佔用明細。關閉後不顯示用量條。"
+
+[prefs.agents.ask_swipe_cards]
+en = "Swipe cards in ask forms"
+
+[prefs.agents.ask_swipe_cards_detail]
+en = "Use swipe cards instead of labeled buttons for omp’s yes/no questions."
 
 [prefs.agents.keep_composer_open]
 en = "Keep composer open"

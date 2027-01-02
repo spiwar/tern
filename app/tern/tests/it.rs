@@ -56,6 +56,7 @@ mod monochrome;
 mod notebook_save_again;
 mod notebook_touch;
 mod notebook_unsaved_reload;
+mod palette_focus;
 mod pane_resize;
 mod park_blocks;
 mod park_dodge;

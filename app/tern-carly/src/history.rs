@@ -1,6 +1,8 @@
 //! Carly's conversation as omp keeps it, read back for the window to show:
-//! omp's `get_messages` messages grouped into [`Exchange`]s, each a request
+//! omp's messages grouped into [`Exchange`]s, each a request
 //! ([`prompt::parse`]) and what she did and said back.
+
+use std::borrow::Cow;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -38,96 +40,106 @@ pub struct Step {
 	pub state: ToolState,
 }
 
-/// The exchanges in omp's `get_messages` `messages`, oldest first; `label`
-/// names a tool for a call without an intent.
-///
-/// Each user message starts an exchange; assistant messages and tool
-/// results before the first are ignored, and other roles (shell runs,
-/// summaries, custom entries) are skipped.
-pub fn exchanges(messages: &[Value], label: impl Fn(&str) -> String) -> Vec<Exchange> {
-	let mut exchanges = Vec::new();
-	// The current exchange's assistant texts, joined into its reply when it
-	// ends.
-	let mut texts: Vec<String> = Vec::new();
-	for message in messages {
-		match message.get("role").and_then(Value::as_str) {
-			Some("user") => {
-				finish(&mut exchanges, &mut texts);
-				let text = match message.get("content") {
-					Some(Value::String(text)) => text.clone(),
-					_ => visible_text(message),
-				};
-				let at = message
-					.get("timestamp")
-					.and_then(Value::as_i64)
-					.and_then(|ms| Timestamp::from_millisecond(ms).ok());
-				exchanges.push(Exchange {
-					asked: prompt::parse(&text),
-					steps: Vec::new(),
-					reply: String::new(),
-					error: None,
-					at,
-				});
-			},
-			Some("assistant") => {
-				let Some(exchange) = exchanges.last_mut() else {
-					continue;
-				};
-				texts.push(visible_text(message));
-				let calls = message
-					.get("content")
-					.and_then(Value::as_array)
-					.into_iter()
-					.flatten()
-					.filter(|block| is_tool_call(block));
-				for call in calls {
-					let label = call
-						.get("intent")
-						.and_then(Value::as_str)
-						.filter(|intent| !intent.trim().is_empty())
-						.map_or_else(|| label(&str_of(call, "name")), str::to_owned);
-					exchange.steps.push(Step {
-						id: str_of(call, "id"),
-						label,
-						state: ToolState::Running,
-					});
-				}
-				exchange.error = (message.get("stopReason").and_then(Value::as_str) == Some("error"))
-					.then(|| str_of(message, "errorMessage"));
-			},
-			Some("toolResult") => {
-				let Some(exchange) = exchanges.last_mut() else {
-					continue;
-				};
-				let id = message
-					.get("toolCallId")
-					.and_then(Value::as_str)
-					.unwrap_or_default();
-				if let Some(step) = exchange.steps.iter_mut().find(|step| step.id == id) {
-					let failed = message
-						.get("isError")
-						.and_then(Value::as_bool)
-						.unwrap_or(false);
-					step.state = if failed {
-						ToolState::Failed
-					} else {
-						ToolState::Done
-					};
-				}
-			},
-			_ => {},
-		}
-	}
-	finish(&mut exchanges, &mut texts);
-	exchanges
+/// Groups omp messages into exchanges without retaining raw history pages.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Exchanges {
+	exchanges: Vec<Exchange>,
+	texts:     Vec<String>,
 }
 
-/// Gives the last exchange its reply from `texts`, emptying them.
-fn finish(exchanges: &mut [Exchange], texts: &mut Vec<String>) {
-	if let Some(exchange) = exchanges.last_mut() {
-		exchange.reply = reply(texts.iter().map(String::as_str));
+impl Exchanges {
+	/// Adds the next messages in chronological order; `label` names calls
+	/// without an intent.
+	///
+	/// User messages start exchanges. Assistant messages and tool results before
+	/// the first are ignored; shell runs, summaries, and custom entries are
+	/// skipped.
+	pub fn extend(&mut self, messages: &[Value], label: impl Fn(&str) -> String) {
+		for message in messages {
+			match message.get("role").and_then(Value::as_str) {
+				Some("user") => {
+					self.finish_exchange();
+					let text = match message.get("content") {
+						Some(Value::String(text)) => Cow::Borrowed(text.as_str()),
+						_ => Cow::Owned(visible_text(message)),
+					};
+					let at = message
+						.get("timestamp")
+						.and_then(Value::as_i64)
+						.and_then(|ms| Timestamp::from_millisecond(ms).ok());
+					self.exchanges.push(Exchange {
+						asked: prompt::parse(&text),
+						steps: Vec::new(),
+						reply: String::new(),
+						error: None,
+						at,
+					});
+				},
+				Some("assistant") => {
+					let Some(exchange) = self.exchanges.last_mut() else {
+						continue;
+					};
+					self.texts.push(visible_text(message));
+					let calls = message
+						.get("content")
+						.and_then(Value::as_array)
+						.into_iter()
+						.flatten()
+						.filter(|block| is_tool_call(block));
+					for call in calls {
+						let label = call
+							.get("intent")
+							.and_then(Value::as_str)
+							.filter(|intent| !intent.trim().is_empty())
+							.map_or_else(|| label(&str_of(call, "name")), str::to_owned);
+						exchange.steps.push(Step {
+							id: str_of(call, "id"),
+							label,
+							state: ToolState::Running,
+						});
+					}
+					exchange.error = (message.get("stopReason").and_then(Value::as_str)
+						== Some("error"))
+					.then(|| str_of(message, "errorMessage"));
+				},
+				Some("toolResult") => {
+					let Some(exchange) = self.exchanges.last_mut() else {
+						continue;
+					};
+					let id = message
+						.get("toolCallId")
+						.and_then(Value::as_str)
+						.unwrap_or_default();
+					if let Some(step) = exchange.steps.iter_mut().find(|step| step.id == id) {
+						let failed = message
+							.get("isError")
+							.and_then(Value::as_bool)
+							.unwrap_or(false);
+						step.state = if failed {
+							ToolState::Failed
+						} else {
+							ToolState::Done
+						};
+					}
+				},
+				_ => {},
+			}
+		}
 	}
-	texts.clear();
+
+	/// Returns the exchanges, including the last reply, once all pages have
+	/// arrived.
+	pub fn finish(mut self) -> Vec<Exchange> {
+		self.finish_exchange();
+		self.exchanges
+	}
+
+	fn finish_exchange(&mut self) {
+		if let Some(exchange) = self.exchanges.last_mut() {
+			exchange.reply = reply(self.texts.iter().map(String::as_str));
+		}
+		self.texts.clear();
+	}
 }
 
 /// A reply from its assistant messages' `texts`: each trimmed, the empty
@@ -228,7 +240,9 @@ mod tests {
 			asked("Relative path to the parent directory only"),
 			said(".."),
 		];
-		let exchanges = exchanges(&messages, label);
+		let mut exchanges = Exchanges::default();
+		exchanges.extend(&messages, label);
+		let exchanges = exchanges.finish();
 		assert_eq!(exchanges[0].reply, "The answer.");
 		assert_eq!(exchanges[1].reply, "");
 		assert_eq!(exchanges[2].reply, "Checking.\n\nThe build ran out of disk.");
@@ -282,7 +296,11 @@ mod tests {
 			asked(prompt::FLUSH),
 			said(heartbeat::NO_REPLY),
 		];
-		let exchanges = exchanges(&messages, label);
+		let mut exchanges = Exchanges::default();
+		for page in messages.chunks(2) {
+			exchanges.extend(page, label);
+		}
+		let exchanges = exchanges.finish();
 		let step =
 			|id: &str, label: &str, state| Step { id: id.to_owned(), label: label.to_owned(), state };
 		assert_eq!(exchanges, [

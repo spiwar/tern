@@ -528,7 +528,7 @@ fn atomic_write(
 		for bytes in stencil_textbuf::encoding::encode(text, meta) {
 			output.write_all(&bytes)?;
 		}
-		output.sync_all()?;
+		stencil_os::fs::sync(&output)?;
 		std::fs::rename(&temporary, path)
 	})();
 	if result.is_err() {

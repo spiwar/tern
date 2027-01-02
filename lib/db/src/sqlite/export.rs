@@ -648,9 +648,8 @@ pub fn write_file<T>(path: &Path, write: impl FnOnce(&mut dyn Write) -> Result<T
 	let result = (|| {
 		let mut out = BufWriter::new(fs::File::create(&partial)?);
 		let value = write(&mut out)?;
-		out.into_inner()
-			.map_err(io::IntoInnerError::into_error)?
-			.sync_all()?;
+		let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
+		stencil_os::fs::sync(&file)?;
 		fs::rename(&partial, path)?;
 		Ok(value)
 	})();

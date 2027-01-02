@@ -973,9 +973,9 @@ pub fn mount(app: &mut Tern) {
 					<button class="icon-btn tn-insp-t" title={stencil_i18n::tr!("core.inspector_dock.hide")}
 						aria-label={stencil_i18n::tr!("core.inspector_dock.hide")} aria-pressed="true"
 						on:click={|doc, _| super::defer(doc, |app| Command::AgentInspector.run(app))}><i:dock-right/></button>
-					<button class="icon-btn" title={Command::SplitRight.title()} aria-label={stencil_i18n::tr!("core.tabbar.split_right")}
+					<button class="icon-btn tb-split" title={Command::SplitRight.title()} aria-label={stencil_i18n::tr!("core.tabbar.split_right")}
 						on:click={|doc, _| super::defer(doc, |app| Command::SplitRight.run(app))}><i:split/></button>
-					<button class="icon-btn" title={Command::SplitDown.title()} aria-label={stencil_i18n::tr!("core.tabbar.split_down")}
+					<button class="icon-btn tb-split-down" title={Command::SplitDown.title()} aria-label={stencil_i18n::tr!("core.tabbar.split_down")}
 						on:click={|doc, _| super::defer(doc, |app| Command::SplitDown.run(app))}><i:split-down/></button>
 					<button class="icon-btn tb-find" title={Command::Find.title()} aria-label={stencil_i18n::tr!("core.tabbar.find")}
 						aria-pressed="false" data-preserve-focus=""
@@ -2733,6 +2733,49 @@ mod tests {
 			"the Tab stop moves with the selection"
 		);
 		assert_eq!(stop(&app, roots[left]).as_deref(), Some("-1"));
+	}
+
+	/// While one of the tools or the bell is hovered, every other one's hover
+	/// plate waits under it, so the next starts where the last one was; also
+	/// with the Agent Inspector's button among them, which is mostly hidden.
+	#[test]
+	fn the_tools_hover_plates_wait_under_the_hovered_one() {
+		for layout in [Layout::Tiles, Layout::Float] {
+			let settings = Settings { layout, ..Settings::default() };
+			let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+			app.ui.set_viewport(1280.0, 600.0, 1.0);
+			app.render();
+			app.ui.update(1000.0);
+			let inspector = app.ui.query_all("#tabbar .tn-insp-t").unwrap()[0];
+			for offered in [false, true] {
+				app.ui.toggle_class(inspector, "offered", offered);
+				app.ui.update(2000.0);
+				let group: Vec<NodeId> = app
+					.ui
+					.query_all("#tabbar .tb-tools > .icon-btn, #tabbar .tn-ib-badge")
+					.unwrap()
+					.into_iter()
+					.filter(|&n| app.ui.rendered(n))
+					.collect();
+				assert_eq!(group.len(), 7 + usize::from(offered));
+				for &hovered in &group {
+					let at = app.ui.rect(hovered).raw();
+					let (x, y) = (at.center().x, at.center().y);
+					let (pointer, mods) = (Pointer::MOUSE, Modifiers::default());
+					app.ui
+						.handle_input(InputEvent::PointerMove { x, y, pointer, mods });
+					// The inspector's button keeps its own tint, no plate.
+					for &other in group.iter().filter(|&&n| n != hovered && n != inspector) {
+						let plate = app.ui.children(other)[0];
+						let waits = app.ui.rect(plate).raw();
+						assert!(
+							(waits.x - at.x).abs() < 0.5,
+							"{layout:?}, inspector {offered}: {waits:?} under {at:?}"
+						);
+					}
+				}
+			}
+		}
 	}
 
 	/// Six tabs in a strip too narrow for them, the first one open, at rest

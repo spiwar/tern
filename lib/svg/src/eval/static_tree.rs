@@ -190,7 +190,13 @@ impl Host for XmlHost<'_, '_, '_, '_> {
 		units: &UnitsContext,
 		_instance: bool,
 	) -> Self::Computed<'doc> {
-		ComputedStyle::resolve(&self.styles, self.node(node), parent.unwrap_or(&self.defaults), units)
+		ComputedStyle::resolve(
+			&self.styles,
+			self.node(node),
+			parent.unwrap_or(&self.defaults),
+			units,
+			self.options.color_scheme,
+		)
 	}
 
 	fn attribute_transform(&self, _node: NodeId, style: &ComputedStyle) -> Option<Affine2> {

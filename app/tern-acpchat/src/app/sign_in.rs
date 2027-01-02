@@ -4,9 +4,8 @@
 use std::process::Command;
 
 use stencil_acp::{RpcError, acp, ext};
-use tern_sdk::SurfaceOptions;
 
-use super::{App, SURFACE, Ui};
+use super::{App, Ui, chat_surface};
 use crate::{
 	model::Tone,
 	overlays::auth::{self, Auth, Method},
@@ -120,11 +119,7 @@ impl App {
 			.envs(env)
 			.current_dir(&self.launch.cwd)
 			.status();
-		let surface = SurfaceOptions::inline()
-			.id(SURFACE)
-			.role("omp.session")
-			.title(self.launch.agent.name.as_str())
-			.adopt(true);
+		let surface = chat_surface(&self.launch.agent.name).adopt(true);
 		let mut ui = match Ui::connect(self.tsp.options.clone(), surface) {
 			Ok(Some(ui)) => ui,
 			Ok(None) => return None,

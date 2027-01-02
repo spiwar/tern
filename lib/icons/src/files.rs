@@ -4,11 +4,11 @@
 //!
 //! The `mi-*` glyphs and the tables are VS Code's Material Icon Theme as
 //! Celestial Icons sets it up, in one color (`tools/icons/file-icons.ts`
-//! imports them; `NOTICE.md`). A name resolves as VS Code resolves an icon
-//! theme: the exact name (`fileNames`, `folderNames`), then the longest
-//! extension (`fileExtensions`: `test.ts` before `ts`), then the language
-//! VS Code's built-in extensions give it (`foo.gitignore`), then the default.
-//! Names match lowercased.
+//! imports them; `NOTICE.md`), save for [`OWN_NAMES`]. A name resolves as VS
+//! Code resolves an icon theme: the exact name (`fileNames`, `folderNames`),
+//! then the longest extension (`fileExtensions`: `test.ts` before `ts`), then
+//! the language VS Code's built-in extensions give it (`foo.gitignore`), then
+//! the default. Names match lowercased.
 //!
 //! ```ignore
 //! use stencil_icons::{Entry, Icon};
@@ -18,6 +18,8 @@
 
 #[rustfmt::skip]
 mod table;
+
+use std::path::Path;
 
 use stencil_color::Rgb8;
 
@@ -38,6 +40,10 @@ pub enum Entry {
 	},
 }
 
+/// File names with another icon than the theme's, sorted by lowercased name.
+/// Every coding agent reads `AGENTS.md`, so it wears no single agent's logo.
+const OWN_NAMES: &[(&str, Icon)] = &[("agents.md", Icon::MiRobots)];
+
 /// The longest name tail matched: names are matched by their last this many
 /// bytes, the part extensions are in.
 const TAIL: usize = 64;
@@ -57,13 +63,19 @@ impl Icon {
 				if open { expanded } else { closed }
 			},
 			Entry::File { exec } => whole
-				.then(|| find(&table::FILE_NAMES, name))
+				.then(|| find(OWN_NAMES, name).or_else(|| find(&table::FILE_NAMES, name)))
 				.flatten()
 				.or_else(|| extensions(name).find_map(|ext| find(&table::FILE_EXTS, ext)))
 				.or_else(|| whole.then(|| find(&table::LANG_NAMES, name)).flatten())
 				.or_else(|| extensions(name).find_map(|ext| find(&table::LANG_EXTS, ext)))
 				.unwrap_or(if exec { table::EXEC } else { table::FILE }),
 		}
+	}
+
+	/// The icon for the file at `path`, by its name ([`Self::for_entry`]).
+	pub fn for_path(path: &Path) -> Self {
+		let name = path.file_name().unwrap_or_default().to_string_lossy();
+		Self::for_entry(&name, Entry::File { exec: false })
 	}
 
 	/// The icon of the language a code fence names `name` (in any case): a VS
@@ -124,6 +136,8 @@ fn extensions(name: &str) -> impl Iterator<Item = &str> {
 
 #[cfg(test)]
 mod tests {
+	use std::path::Path;
+
 	use stencil_color::Rgb8;
 
 	use super::{Entry, Icon, language_color};
@@ -148,6 +162,20 @@ mod tests {
 		assert_eq!(Icon::for_entry("notes.zzz", FILE), Icon::MiFile);
 		assert_eq!(Icon::for_entry("deploy", Entry::File { exec: true }), Icon::MiConsole);
 		assert_eq!(Icon::for_entry("deploy.rs", Entry::File { exec: true }), Icon::MiRust);
+	}
+
+	#[test]
+	fn agent_files_wear_their_own_agent_and_shared_ones_a_neutral_mark() {
+		assert_eq!(Icon::for_entry("CLAUDE.md", FILE), Icon::MiClaude);
+		assert_eq!(Icon::for_entry("GEMINI.md", FILE), Icon::MiGeminiAi);
+		assert_eq!(Icon::for_entry("AGENTS.md", FILE), Icon::MiRobots);
+	}
+
+	#[test]
+	fn paths_resolve_by_their_last_segment() {
+		assert_eq!(Icon::for_path(Path::new("/a/docs.py/main.rs")), Icon::MiRust);
+		assert_eq!(Icon::for_path(Path::new("src/Dockerfile")), Icon::MiDocker);
+		assert_eq!(Icon::for_path(Path::new("/")), Icon::MiFile);
 	}
 
 	#[test]

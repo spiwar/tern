@@ -606,6 +606,12 @@
 			}
 		}
 
+		.sf-row[data-role='omp.ask.deck.buttons'] > .sf-button[data-role='omp.btn'] {
+			min-height: 44px;
+			padding-inline: 14px;
+			border-radius: var(--ctl-r-touch);
+		}
+
 		/* ---------- the chat's own parts at finger size (no keys, no hover).
 		   Keycaps: a keycap that only names a key hides; one that is a button (Send) draws its icon
 		   (kinds/chips.rs: .sf-phone-hint, .sf-kbd-tap) */

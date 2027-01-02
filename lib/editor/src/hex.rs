@@ -4,8 +4,8 @@
 //! 00000000  48 65 6c 6c 6f 20 77 6f  72 6c 64 0a 00 00 00 00  |Hello world.....|
 //! ```
 //!
-//! — the offset in `--ed-num`, bytes in `--ed-fg` with `00` dimmed, and the
-//! ASCII gutter with non-printables as dim dots. It paints through the code
+//! — the offset in `--ed-num`, and matching colors for each byte in hex
+//! and ASCII, where non-printables are dots. It paints through the code
 //! view's painter ([`stencil_code`]'s cell grid and glyph cache) and
 //! scrolls with kit's overview rail ([`stencil_kit::rail`], its marks the
 //! find matches: a press on one centers it), so it scrolls a
@@ -137,6 +137,33 @@ impl Columns {
 	}
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum ByteClass {
+	Null      = ink::HEX_NULL,
+	Control   = ink::HEX_CONTROL,
+	Printable = ink::FG,
+	High      = ink::HEX_HIGH,
+}
+
+impl ByteClass {
+	const fn of(byte: u8) -> Self {
+		match byte {
+			0 => Self::Null,
+			0x01..=0x1f | 0x7f => Self::Control,
+			0x20..=0x7e => Self::Printable,
+			_ => Self::High,
+		}
+	}
+
+	const fn decoded(self, byte: u8, dot: char) -> char {
+		match self {
+			Self::Printable => byte as char,
+			_ => dot,
+		}
+	}
+}
+
 /// Writes the row of `chunk` (at most [`ROW`] bytes) starting at byte
 /// `start` into `out` (see the module docs) and its ink spans into `spans`.
 pub fn format_row(
@@ -150,44 +177,37 @@ pub fn format_row(
 	spans.clear();
 	let chunk = &chunk[..chunk.len().min(ROW)];
 	let _ = write!(out, "{:0w$x}  ", start, w = cols.digits as usize);
-	spans.push((ink::NUM, 0, cols.digits));
 	for i in 0..ROW {
 		if i == 8 {
 			out.push(' ');
 		}
-		match chunk.get(i) {
-			Some(&b) => {
-				let at = out.len() as u32;
-				let _ = write!(out, "{b:02x} ");
-				if b == 0 {
-					spans.push((ink::DIM, at, at + 2));
-				}
-			},
-			None => out.push_str("   "),
-		}
-	}
-	// The ASCII column sits apart by blank cells, not hexdump's pipes.
-	out.push_str("  ");
-	let mut dim_from: Option<u32> = None;
-	for &b in chunk {
-		let at = out.len() as u32;
-		if (0x20..0x7f).contains(&b) {
-			if let Some(from) = dim_from.take() {
-				spans.push((ink::DIM, from, at));
-			}
-			out.push(b as char);
+		if let Some(&b) = chunk.get(i) {
+			let _ = write!(out, "{b:02x} ");
 		} else {
-			dim_from.get_or_insert(at);
-			out.push('.');
+			out.push_str("   ");
 		}
 	}
-	let at = out.len() as u32;
-	if let Some(from) = dim_from {
-		spans.push((ink::DIM, from, at));
-	}
+	out.push_str("  ");
+	out.extend(chunk.iter().map(|&b| ByteClass::of(b).decoded(b, '.')));
 	out.push(' ');
-	// Spans must be in order for the painter.
-	spans.sort_unstable_by_key(|s| s.1);
+
+	// Color runs, not cells: repeated bytes share spans, including the
+	// intervening spaces in the hex column. Emit in the painter's order.
+	let runs = chunk
+		.chunk_by(|&a, &b| ByteClass::of(a) == ByteClass::of(b))
+		.scan(0u32, |at, run| {
+			let start = *at;
+			*at += run.len() as u32;
+			Some((ByteClass::of(run[0]), start, *at))
+		})
+		.filter(|&(class, ..)| class != ByteClass::Printable);
+	spans.push((ink::NUM, 0, cols.digits));
+	spans.extend(
+		runs
+			.clone()
+			.map(|(class, a, b)| (class as u8, cols.hex(a), cols.hex(b - 1) + 2)),
+	);
+	spans.extend(runs.map(|(class, a, b)| (class as u8, cols.ascii(a), cols.ascii(b))));
 }
 
 /// A byte pattern the find bar searches for: hex bytes (`48 65`,
@@ -709,7 +729,7 @@ pub struct HexView {
 	face:      Option<Value>,
 	/// Font size (px).
 	font:      u16,
-	/// Box size.
+	/// Viewport size: the painted text area on desktop, the full pane on touch.
 	size:      Size,
 	/// Drag in progress.
 	dragging:  bool,
@@ -1093,7 +1113,11 @@ impl HexView {
 			.style()
 			.computed
 			.get(Property::FontFamily);
-		let size = ui.box_size(self.root);
+		let size = if self.touch.is_some() {
+			ui.box_size(self.root)
+		} else {
+			ui.content_size(self.text_el)
+		};
 		let refaced = self.face.as_ref() != Some(face);
 		if self.metrics.is_none() || refaced {
 			let w = ui.box_size(self.probe).w / PROBE as f32;
@@ -1859,6 +1883,22 @@ mod tests {
 	}
 
 	#[test]
+	fn scrolling_to_the_corner_keeps_the_last_hex_row_and_decoded_byte_visible() {
+		let mut app = app();
+		wheel(&mut app, 10_000.0, 10_000.0, true);
+		let view = app.view.get(&app.doc).expect("mounted");
+		let frame = view.frame.borrow();
+		let metrics = frame.metrics.expect("laid out");
+		let last = frame.rows.last().expect("last row");
+		assert_eq!(last.line, 99);
+		let bottom = frame.top + (last.line as f64 + 1.0 - frame.first as f64) * view.row_h();
+		let right = view.cols.ascii(ROW as u32) as f32 * metrics.w - frame.scroll_x;
+		let viewport = app.doc.content_size(view.text_el);
+		assert!(bottom <= f64::from(viewport.h) + 0.001, "bottom {bottom} outside {viewport:?}");
+		assert!(right <= viewport.w + 0.001, "right edge {right} outside {viewport:?}");
+	}
+
+	#[test]
 	fn wheel_glides_both_axes_reverses_and_clamps_without_edge_debt() {
 		let mut app = app();
 		let travel = 3.0 * app.view.get(&app.doc).expect("mounted").row_h();
@@ -1965,6 +2005,41 @@ mod tests {
 		assert_eq!(s.find("tail"), Some(cols.ascii(0) as usize));
 		assert!(s.ends_with(" tail "));
 		assert!(spans.is_sorted_by(|a, b| a.1 <= b.1));
+	}
+
+	#[test]
+	fn byte_ink_matches_in_both_columns_across_the_hex_gap() {
+		let bytes = [0, b'\t', b'\n', b' ', b'.', b'~', 0x7f, 0x80, 0xff, 0];
+		let cols = Columns::for_len(bytes.len() as u64);
+		let (mut text, mut spans) = (String::new(), SmallVec::new());
+		format_row(&bytes, 16, cols, &mut text, &mut spans);
+
+		let ink_at = |col| {
+			spans
+				.iter()
+				.find(|&&(_, start, end)| (start..end).contains(&col))
+				.map_or(ink::FG, |s| s.0)
+		};
+		let expected = [
+			ink::HEX_NULL,
+			ink::HEX_CONTROL,
+			ink::HEX_CONTROL,
+			ink::FG,
+			ink::FG,
+			ink::FG,
+			ink::HEX_CONTROL,
+			ink::HEX_HIGH,
+			ink::HEX_HIGH,
+			ink::HEX_NULL,
+		];
+		for (i, color) in expected.into_iter().enumerate() {
+			let i = i as u32;
+			assert_eq!(ink_at(cols.hex(i)), color, "hex byte {i}");
+			assert_eq!(ink_at(cols.hex(i) + 1), color, "second hex digit of byte {i}");
+			assert_eq!(ink_at(cols.ascii(i)), color, "decoded byte {i}");
+		}
+		assert_eq!(ink_at(cols.hex(10)), ink::FG, "last-row padding is not a byte");
+		assert_eq!(&text[cols.ascii(0) as usize..], "... .~.... ");
 	}
 
 	#[test]

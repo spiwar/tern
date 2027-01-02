@@ -13,7 +13,7 @@
 //! - a prompt: the turn's actions omp lists for a long press (`actions.hold`:
 //!   Copy message, Edit & resend, Retry turn, Rewind to here…, Fork from here),
 //!   else those of its hover toolbar (Copy message, Rewind…), then Select
-//!   text…; its turn and time head the preview;
+//!   text…; its turn heads the preview and its time is in the foot;
 //! - a reply: likewise (Copy reply, Retry turn, Rewind to here…, Fork from
 //!   here), Select text…, and the turn's usage line at its desktop size in the
 //!   foot;
@@ -504,8 +504,8 @@ fn turn(cx: &Cx<'_>, doc: &Document, node: &Node, user: bool) -> Menu {
 	// hover toolbar's icons.
 	let mut rows = hold_rows(node);
 	let toolbar = rows.is_empty();
-	let mut time = None;
-	let mut usage = None;
+	// What its footer says: a prompt's time, a reply's usage.
+	let mut foot = None;
 	let mut texts = Vec::new();
 	let says = |n: &Node| matches!(n.kind(), Kind::Md | Kind::Code) || select::says(node, n);
 	walk(doc, node, &mut |n| {
@@ -515,10 +515,10 @@ fn turn(cx: &Cx<'_>, doc: &Document, node: &Node, user: bool) -> Menu {
 		let p = Props(n.props());
 		let role = p.str("role").unwrap_or_default();
 		if role == "omp.user.time" {
-			time = Some(view::copy_text(doc, n));
+			foot = Some(view::copy_text(doc, n).trim().to_owned());
 		}
 		if role == "omp.turn.usage" {
-			usage = Some(
+			foot = Some(
 				view::copy_text(doc, n)
 					.trim_start_matches(['·', ' '])
 					.to_owned(),
@@ -596,11 +596,7 @@ fn turn(cx: &Cx<'_>, doc: &Document, node: &Node, user: bool) -> Menu {
 		}
 	}
 	rows.push(row(Icon::AlignJustify, &tr!("hold.select_text"), None, Choice::Select));
-	let mut head = tr!("hold.turn_of", turn = n, total = of);
-	if let Some(time) = time {
-		head.push_str(" · ");
-		head.push_str(time.trim());
-	}
+	let head = tr!("hold.turn_of", turn = n, total = of);
 	let mut blocks = Vec::new();
 	for n in texts {
 		if n.kind() == Kind::Md {
@@ -616,7 +612,7 @@ fn turn(cx: &Cx<'_>, doc: &Document, node: &Node, user: bool) -> Menu {
 		}
 	}
 	let lift = Lift { blocks, class: user.then_some("user") };
-	(node.id().to_owned(), lift, Some(head), rows, usage)
+	(node.id().to_owned(), lift, Some(head), rows, foot)
 }
 
 /// Which prompt `node` is (or answers), and how many there are.

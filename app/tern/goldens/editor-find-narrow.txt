@@ -1,0 +1,15 @@
+# The rightmost editor occupies a quarter of the window. Keep Find open while
+# resizing the split, then open Replace without losing the query.
+size 1280 450
+ready
+split right
+file open sample.rs split
+size 1280 800
+click "#tabbar .tb-find"
+type "let"
+shot editor-find-quarter
+size 960 800
+wait 300
+shot editor-find-narrow
+click .tn-pane.file .find-more
+shot editor-find-narrow-replace

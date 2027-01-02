@@ -325,9 +325,12 @@ fn scalar_span(value: &Value) -> Span {
 /// `file:line[:col]` at the start of a line.
 #[must_use]
 pub fn location(s: &str) -> Option<(&str, u32, Option<u32>)> {
-	for (at, _) in s.match_indices(':') {
+	// A path ends before the first blank, and before what follows a scheme.
+	let word = &s[..s.find(char::is_whitespace).unwrap_or(s.len())];
+	let word = word.find("://").map_or(word, |scheme| &word[..scheme + 3]);
+	for (at, _) in word.match_indices(':') {
 		let path = &s[..at];
-		if path.is_empty() || path.contains(char::is_whitespace) || path.contains("://") {
+		if path.is_empty() {
 			return None;
 		}
 		let rest = &s[at + 1..];

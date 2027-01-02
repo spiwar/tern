@@ -55,7 +55,9 @@
 //! - **Surfaces** are flip-model swapchains made for composition on a
 //!   `DirectComposition` visual over the window's client area, below its child
 //!   windows, with premultiplied alpha. Presenting is part of submitting.
-//!   Pacing and frame-latency changes reuse the back buffers when possible.
+//!   Pacing and frame-latency changes reuse the back buffers when possible. A
+//!   configuration waits about a refresh for the context lock, whose holder can
+//!   sit in the driver for seconds, and is otherwise left to a later frame.
 //! - **Waiting** signals a fence under the context lock, then waits without it.
 //!   Drivers without fences use an event query, flushed once before polling.
 //!   Completed timestamps are read after either wait. Every submission signals
@@ -66,7 +68,10 @@
 //!   same format and size.
 //! - **Device removal**, from whatever call reports it, marks the device lost
 //!   with the reason the system gives and raises it once as a fault; every
-//!   later call returns doing nothing.
+//!   later call returns doing nothing. Asking whether the device is lost never
+//!   waits for the driver, which can hold the answer back for seconds while it
+//!   resets: it reads what is known and has a pool thread ask the system, at
+//!   most once a second.
 //!
 //! [`Immediate`]: context::Immediate
 

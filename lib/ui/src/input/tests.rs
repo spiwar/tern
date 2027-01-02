@@ -7789,6 +7789,46 @@ fn a_pen_pans_and_taps_like_a_finger_where_pens_touch_the_screen() {
 }
 
 #[test]
+fn a_pen_that_touches_the_screen_hovers_nothing_once_its_contact_ends() {
+	for direct in [false, true] {
+		// A tap: the finger that scrolls next moves rows over where the pen was.
+		let (mut app, s, items) = scroller_app("");
+		app.ui.host.caps.direct_pens = direct;
+		log_presses(&mut app, items[0]);
+		log(&mut app, items[0], EventKind::PointerLeave, "leave");
+		send_real(&mut app, pen_down(50.0, 50.0));
+		assert!(state(&app, items[0], ElementState::HOVER), "the tip hovers while it is down");
+		send_real(&mut app, pen_up(50.0, 50.0));
+		if direct {
+			assert_eq!(app.log, ["enter", "down", "up", "click", "leave"]);
+			assert_eq!(app.ui.input.pointer(), None);
+		}
+		for (event, y) in [(touch_down as fn(u32, f32, f32) -> _, 90.0), (touch_move, 10.0)] {
+			send_real(&mut app, event(1, 50.0, y));
+		}
+		send_real(&mut app, touch_up(1, 50.0, 10.0));
+		assert!(scroll_top(&app, s) > 50.0, "the finger scrolled the next row there");
+		app.ui.update(0.0);
+		app.ui.update_hover();
+		if direct {
+			assert_eq!(app.ui.input.hovered(), None, "nothing points at the next row");
+		} else {
+			assert_eq!(app.ui.input.hovered(), Some(items[1]), "a tablet's pen still points");
+		}
+	}
+
+	// A pan and a canceled press let go as a lift does.
+	for end in [pen_move(50.0, 20.0), InputEvent::PointerCancel { id: PEN.id }] {
+		let (mut app, _, items) = scroller_app("");
+		app.ui.host.caps.direct_pens = true;
+		send_real(&mut app, pen_down(50.0, 80.0));
+		send_real(&mut app, end);
+		assert!(!state(&app, items[0], ElementState::HOVER));
+		assert_eq!(app.ui.input.pointer(), None);
+	}
+}
+
+#[test]
 fn pencil_gestures_reach_the_focused_element_and_bubble() {
 	let (mut app, input) = field_app();
 	app.ui.blur();

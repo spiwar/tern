@@ -74,6 +74,7 @@ serves both entries.
 | `tern.chrome.program_icon` | no | yes | [Window](api-window.md#ternchromeprogram_icon) |
 | `tern.chrome.widget` | yes | yes | [Host](api-host.md#ternchromewidget), [Window](api-window.md#ternchromewidget) |
 | `tern.chrome.tab_item` | no | yes | [Window](api-window.md#ternchrometab_item) |
+| `tern.chrome.session_item` | no | yes | [Window](api-window.md#ternchromesession_item) |
 | `tern.files.button` | no | yes | [Window](api-window.md#ternfilesbutton) |
 | `tern.git.button`, `file_item`, `line_item` | no | yes | [Window](api-window.md#terngit) |
 | `tern.css` | no | yes | [Window](api-window.md#terncss) |

@@ -39,7 +39,11 @@ use stencil_kit::{
 use stencil_ui::{Document, Event, EventKind, Key, NodeId, Tag, ui};
 use tern_icons::Icon;
 
-use crate::{browse::Source, daemon::client::Depth, view::Tern};
+use crate::{
+	browse::Source,
+	daemon::client::Depth,
+	view::{Tern, explorer::entry_icon},
+};
 
 /// Most entries listed at once.
 const LIMIT: usize = 120;
@@ -732,10 +736,8 @@ fn render(
 		.map(|entry| {
 			let icon = if entry.repo {
 				Icon::Branch
-			} else if entry.dir {
-				Icon::Folder
 			} else {
-				Icon::File
+				entry_icon(&entry.name, entry.dir, false)
 			};
 			ListboxRow {
 				icon: Some(stencil_icons::IconSet::any(icon)),

@@ -8,12 +8,14 @@ use std::{
 };
 
 use smallvec::SmallVec;
-use stencil_hash::HashMap;
+use stencil_hash::{HashMap, HashSet};
 
 use super::{
 	Longhands, Styles,
 	cascade::WORDS,
-	conditions::{ActiveScopes, Conditions, Context, Contexts, Groups, ScopeMask, host_attribute},
+	conditions::{
+		ActiveScopes, Conditions, Context, Contexts, Groups, ScopeId, ScopeMask, host_attribute,
+	},
 	has_longhand,
 	matching::{
 		AncestorFilter, Bloom, BloomValues, BucketKey, CompiledSelector, Filing, with_attribute_text,
@@ -273,10 +275,8 @@ pub(super) struct Rule {
 	/// Enclosing `@media` condition.
 	pub media:      Option<MediaQuery>,
 	pub starting:   bool,
-	/// From a scoped sheet ([`Document::replace_scoped_sheet`]): what its
-	/// `var()` declarations resolve to, and what its custom properties give
-	/// other rules', is checked again ([`confinement_allows`]).
-	pub confined:   bool,
+	/// Its sheet's [`SheetRecord::program`].
+	program:        Option<ScopeId>,
 	pub conditions: Option<Rc<Conditions>>,
 	/// Origin.
 	pub origin:     SheetOrigin,
@@ -421,6 +421,13 @@ impl Rule {
 		Some(cx.hops)
 	}
 
+	/// From a scoped sheet ([`Document::replace_scoped_sheet`]): what its
+	/// `var()` declarations resolve to, and what its custom properties give
+	/// other rules', is checked again ([`confinement_allows`]).
+	pub(super) const fn confined(&self) -> bool {
+		self.program.is_some()
+	}
+
 	/// The rule's declarations in source order, constructed at most once.
 	pub(super) fn declarations(&self) -> &[Declaration] {
 		&self.parsed().declarations
@@ -516,6 +523,12 @@ impl SubjectTest {
 	}
 }
 
+#[cfg(test)]
+thread_local! {
+	/// Index entries tested against an element on this thread.
+	pub(super) static ENTRIES_TESTED: Cell<usize> = const { Cell::new(0) };
+}
+
 /// An index entry: a rule and which of its selectors is filed here.
 #[derive(Debug)]
 struct Entry {
@@ -553,6 +566,8 @@ impl Entry {
 		contexts: &mut Contexts<'_>,
 		env: Option<&css::MediaEnv>,
 	) -> Option<u32> {
+		#[cfg(test)]
+		ENTRIES_TESTED.update(|tested| tested + 1);
 		if !state.contains(self.state) || !self.filter.admits(bloom) {
 			return None;
 		}
@@ -609,8 +624,6 @@ pub(crate) struct SheetKeyframes {
 
 /// An author sheet's registration: the rules it filed and the `@keyframes`
 /// names it was the first to define, so `css` can drop or replace it.
-///
-/// The `Rc`s are the ones in the index, so removal finds entries by pointer.
 #[derive(Debug)]
 pub(super) struct SheetRecord {
 	/// File name, as passed to [`Document::add_sheet`].
@@ -627,6 +640,9 @@ pub(super) struct SheetRecord {
 	/// compiled sheet's is the binary's own.
 	pub source:    Cow<'static, str>,
 	binding:       Binding,
+	/// A scoped sheet's scope ([`Binding::Program`]), held until the sheet
+	/// goes: its rules are filed under it, so elements outside skip them.
+	pub program:   Option<ScopeId>,
 	/// Whether parsing produced zero errors (enables no-op skip on repeat
 	/// [`Document::replace_sheet`] / [`Document::replace_scoped_sheet`]).
 	clean:         bool,
@@ -947,12 +963,15 @@ impl SelectorIndex {
 			.as_deref()
 			.map_or_default(Conditions::scope_roots);
 		let (filing, state, proven) = compiled.filing(roots);
-		let (scopes, contextual) = rule
+		let (mut scopes, contextual) = rule
 			.conditions
 			.as_ref()
 			.map_or((ScopeMask::EMPTY, false), |group| {
 				(group.mask, group.contextual(&rule.source[selector as usize]))
 			});
+		if let Some(program) = rule.program {
+			scopes.insert(program);
+		}
 		let test = SubjectTest::new(proven, proven && compiled.is_single(), contextual);
 		let entry = || Entry { filter: filter.clone(), rule: Rc::clone(rule), selector, state, test };
 		match filing {
@@ -967,6 +986,12 @@ impl SelectorIndex {
 	}
 }
 
+#[cfg(test)]
+thread_local! {
+	/// Identity checks made during stylesheet removal on this thread.
+	pub(super) static SHEET_REMOVAL_CHECKS: Cell<usize> = const { Cell::new(0) };
+}
+
 impl RuleIndex {
 	fn add(&mut self, rule: &Rc<Rule>, values: &mut BloomValues) {
 		self.selectors.add(rule, values);
@@ -978,9 +1003,23 @@ impl RuleIndex {
 		}
 	}
 
-	/// Drops the entries whose rule is in `rules`, and any bucket left empty.
-	pub(super) fn remove_rules(&mut self, rules: &[Rc<Rule>]) {
-		let retained = |r: &Rc<Rule>| !rules.iter().any(|rule| Rc::ptr_eq(rule, r));
+	/// Drops rules from `removed` sheets, and any bucket left empty.
+	pub(super) fn remove_sheets(&mut self, removed: &[SheetRecord]) {
+		for sheet in removed {
+			self.scopes.release(sheet.program.as_slice());
+		}
+		self.scope_cache.get_mut().clear_all();
+		let rules = removed.iter().flat_map(|sheet| &sheet.rules);
+		// The sheet records keep these allocations alive through the sweep.
+		let discarded: HashSet<_> = rules.clone().map(Rc::as_ptr).collect();
+		if discarded.is_empty() {
+			return;
+		}
+		let retained = |rule: &Rc<Rule>| {
+			#[cfg(test)]
+			SHEET_REMOVAL_CHECKS.update(|count| count + 1);
+			!discarded.contains(&Rc::as_ptr(rule))
+		};
 		self.viewport.retain(retained);
 		let mut keep = |entry: &Entry| retained(&entry.rule);
 		self.selectors.own.retain(&mut keep);
@@ -991,7 +1030,6 @@ impl RuleIndex {
 				self.scopes.release(&group.ids);
 			}
 		}
-		self.scope_cache.get_mut().clear_all();
 	}
 
 	pub(super) fn clear_scope_cache(&mut self) {
@@ -1150,7 +1188,23 @@ fn add_parsed(
 	});
 	let layered = !sheet.layers.is_empty();
 	let component = binding.component();
-	let confined = matches!(binding, Binding::Program(_));
+	let program = match &binding {
+		Binding::Program(scope) => {
+			let root = css::Selector {
+				parts:          vec![(css::Combinator::Descendant, scope_root(scope))].into(),
+				specificity:    0,
+				pseudo_element: None,
+			};
+			let compiled = Rc::from([CompiledSelector::new(&root)]);
+			Some(
+				styles
+					.index
+					.scopes
+					.acquire_roots(Rc::from([root]), &compiled),
+			)
+		},
+		_ => None,
+	};
 	if let Binding::Component(host, sheet) = &binding {
 		styles.component_sheets.insert((*host, *sheet));
 	}
@@ -1159,6 +1213,7 @@ fn add_parsed(
 		file,
 		slot,
 		binding,
+		program,
 		clean,
 		origin,
 		layers: sheet.layers,
@@ -1185,7 +1240,7 @@ fn add_parsed(
 			noted: Cell::new(false),
 			media: rule.media,
 			starting: rule.starting,
-			confined,
+			program,
 			conditions,
 			origin,
 			layer,
@@ -1215,7 +1270,7 @@ fn add_parsed(
 		}
 		record
 			.keyframes
-			.push(Rc::new(SheetKeyframes { block: keyframes, confined }));
+			.push(Rc::new(SheetKeyframes { block: keyframes, confined: program.is_some() }));
 	}
 	let at = styles.sheets.partition_point(|s| s.slot < slot);
 	for keyframes in &record.keyframes {
@@ -1324,6 +1379,20 @@ pub(super) fn layer_name(sheet: &SheetRecord, layer: u32) -> String {
 	parts.join(".")
 }
 
+/// What the roots of scoped sheets' `scope` match: `[data-scope="<scope>"]`.
+fn scope_root(scope: &str) -> css::Compound {
+	css::Compound {
+		attrs: vec![css::AttrSelector {
+			name:             SCOPE_ATTR.into(),
+			op:               css::AttrOp::Equals,
+			value:            scope.into(),
+			case_insensitive: false,
+		}]
+		.into(),
+		..css::Compound::default()
+	}
+}
+
 /// Confines `sheet` (named `name`) to the subtree below the `scope` root, as
 /// [`Document::replace_scoped_sheet`] documents, pushing one error per
 /// dropped declaration onto `errors`.
@@ -1333,16 +1402,7 @@ fn confine(
 	scope: &str,
 	errors: &mut Vec<css::ParseError>,
 ) {
-	let root = css::Compound {
-		attrs: vec![css::AttrSelector {
-			name:             SCOPE_ATTR.into(),
-			op:               css::AttrOp::Equals,
-			value:            scope.into(),
-			case_insensitive: false,
-		}]
-		.into(),
-		..css::Compound::default()
-	};
+	let root = scope_root(scope);
 	// A name no CSS identifier can spell, unique to this scope and sheet.
 	let private = |keyframes: &str| format!("{keyframes} {scope} {name}");
 	let own: Vec<_> = sheet.keyframes.iter().map(|k| k.name.clone()).collect();

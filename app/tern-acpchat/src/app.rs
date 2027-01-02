@@ -112,10 +112,7 @@ fn chat(launch: Launch) -> Exit {
 		.feature(feature::EDIT)
 		.feature(feature::UNDO)
 		.feature(feature::SEND);
-	let surface = SurfaceOptions::inline()
-		.id(SURFACE)
-		.role("omp.session")
-		.title(launch.agent.name.as_str());
+	let surface = chat_surface(&launch.agent.name);
 	// Before connecting too, so ours are what tern-sdk puts back on close.
 	hangup::arm(QUIT_WAIT);
 	let mut ui = match Ui::connect(options.clone(), surface) {
@@ -163,10 +160,32 @@ fn chat(launch: Launch) -> Exit {
 		if let Some(exit) = app.leave.exit.take() {
 			return app.quit(ui, exit);
 		}
+		if !ui.tern.is_open(ui.sf) {
+			// TSP dropped the view, not the live conversation. Open a new
+			// anchor and send the full view with its focus from local state.
+			match ui.tern.open(chat_surface(&app.launch.agent.name)) {
+				Ok(sf) => ui.sf = sf,
+				Err(err) => {
+					tracing::warn!(%err, "reopening the chat surface failed");
+					app.leave.hung_up = true;
+					return app.quit(ui, Exit::Quit(1));
+				},
+			}
+			ui.focus = None;
+			app.screen.dirty = true;
+		}
 		if app.screen.dirty {
 			app.render(&mut ui);
 		}
 	}
+}
+
+/// The chat's inline surface, whether opened fresh or adopted after sign-in.
+fn chat_surface(title: &str) -> SurfaceOptions {
+	SurfaceOptions::inline()
+		.id(SURFACE)
+		.role("omp.session")
+		.title(title)
 }
 
 /// Waits up to `timeout` (`None`: until something arrives) for the next
@@ -362,6 +381,9 @@ struct SessionState {
 	id:       Option<acp::SessionId>,
 	/// Local Antigravity work belongs to one parent, even during session/load.
 	observer: Option<(acp::SessionId, crate::agy::Observer)>,
+	/// The times and tokens of the Antigravity session a load replayed, on
+	/// their way from agy's own store.
+	past:     Option<(acp::SessionId, flume::Receiver<Vec<crate::agy::history::Record>>)>,
 	/// The session a load or resume is opening.
 	opening:  Option<acp::SessionId>,
 	/// The folder and directories the chat moves to once the session being
@@ -542,6 +564,7 @@ impl App {
 			session: SessionState {
 				id:       None,
 				observer: None,
+				past:     None,
 				opening:  None,
 				moving:   None,
 				kept:     None,

@@ -74,13 +74,18 @@
 	:scope.sf-main {
 		--sf-turn-gap: 4px;
 	}
-	/* the bubble anchors the hover footer to its own bottom-left corner */
+	/* the bubble anchors the hover footer to its own bottom-right corner, so the line of a short
+	   prompt runs into the free room beside the bubble, not off the column */
 	:scope .sf-card[data-role='omp.user'] > .sf-card-body {
 		position: relative;
 		max-width: 540px;
 		padding: 10px 16px;
 		border-radius: 18px 18px 6px 18px;
 		background: var(--fill-3);
+	}
+	:scope .sf-card[data-role='omp.user'] > .sf-card-body > .sf-row[data-role='omp.user.tools'] {
+		right: 0;
+		left: auto;
 	}
 	/* Keep the bubble sized to the prompt, even for one-word messages.
 	   The reaction sits below its trailing corner, above the hover tools. */
@@ -96,8 +101,6 @@
 		}
 		> .sf-row[data-role='omp.user.tools'] {
 			top: calc(100% + var(--reaction-space));
-			right: 0;
-			left: auto;
 		}
 	}
 	:scope .sf-card[data-role='omp.user'] .sf-md {

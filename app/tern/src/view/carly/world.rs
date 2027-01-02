@@ -430,9 +430,10 @@ impl Script {
 				let text = std::fs::read_to_string(file.path()).map_err(|e| failed(e.to_string()))?;
 				let messages: Vec<Value> =
 					serde_json::from_str(&text).map_err(|e| failed(e.to_string()))?;
-				let exchanges = tern_carly::history::exchanges(&messages, super::tool_label);
+				let mut exchanges = tern_carly::history::Exchanges::default();
+				exchanges.extend(&messages, super::tool_label);
 				app.carly.past = super::Past::Loading;
-				super::apply(app, Event::History(Ok(exchanges)));
+				super::apply(app, Event::History(Ok(exchanges.finish())));
 			},
 		}
 		super::sync(app);

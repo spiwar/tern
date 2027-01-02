@@ -114,7 +114,11 @@ pub fn default_rows(
 	size: Option<u64>,
 	modified: Option<&str>,
 ) -> (String, Vec<FactRow>) {
-	let kind = path.extension().map_or_else(
+	// A version's last number (`tool-1.2.3`) names no format.
+	let extension = path
+		.extension()
+		.filter(|e| !e.as_encoded_bytes().iter().all(u8::is_ascii_digit));
+	let kind = extension.map_or_else(
 		|| tr!("file_toolbar.file").into_owned(),
 		|e| tr!("file_metadata.extension_kind", extension = e.to_string_lossy().to_uppercase()),
 	);
@@ -389,6 +393,10 @@ mod tests {
 		assert_eq!(no_ext, "File");
 		assert_eq!(rows[1].value, "");
 		assert_eq!(rows[2].value, "");
+
+		let kind = |name| default_rows(Path::new(name), None, None).0;
+		assert_eq!(kind("versions/19.9.1"), "File");
+		assert_eq!(kind("backup.7z"), "7Z file");
 	}
 
 	#[test]

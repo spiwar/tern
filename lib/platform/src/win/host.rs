@@ -221,7 +221,9 @@ impl Host {
 	/// size is in points; `None` keeps the current size.
 	pub fn restore_window_place(&mut self, anchor: WindowAnchor, size: Option<DSize>) -> bool {
 		let size = size.unwrap_or(self.shared.size.get());
-		let Some((at, scale)) = accessory::restore_target(anchor, size, &self.displays()) else {
+		let Some((at, scale)) =
+			accessory::restore_target(anchor, size, &self.shared.system.displays())
+		else {
 			return false;
 		};
 		self
@@ -903,7 +905,7 @@ impl Host {
 	/// the primary monitor's top-left, so monitors of different scales may
 	/// leave gaps or overlap.
 	pub fn displays(&self) -> Vec<Display> {
-		system::displays()
+		self.shared.system.displays().to_vec()
 	}
 
 	/// The pointer's position in screen points (the space of

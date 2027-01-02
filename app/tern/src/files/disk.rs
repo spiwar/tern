@@ -458,7 +458,7 @@ pub fn save<'a>(
 	}
 	let written = (|| {
 		let (_, hash) = write_blocks(&file, pieces)?;
-		file.sync_all()?;
+		stencil_os::fs::sync(&file)?;
 		drop(file);
 		replace(&temp, &target, how)?;
 		Ok(hash)
@@ -502,7 +502,7 @@ fn in_place<'a>(
 	let file = OpenOptions::new().write(true).open(target)?;
 	let (len, hash) = write_blocks(&file, pieces)?;
 	file.set_len(len)?;
-	file.sync_all()?;
+	stencil_os::fs::sync(&file)?;
 	Ok(Written { disk: stat(target)?.disk(hash), how: How::InPlace })
 }
 
@@ -665,7 +665,7 @@ fn replace(temp: &Path, target: &Path, how: How) -> io::Result<()> {
 fn sync_dir(dir: &Path) {
 	match File::open(dir) {
 		Ok(file) => {
-			if let Err(error) = file.sync_all() {
+			if let Err(error) = stencil_os::fs::sync(&file) {
 				tracing::debug!(path = %dir.display(), error = %error,
 					"cannot sync saved file directory");
 			}

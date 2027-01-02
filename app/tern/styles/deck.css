@@ -4,7 +4,7 @@
 
    A card is its program's app icon (app/tern-icons/svg/tile-*, which brings
    its own squircle, colors, art and rim); the card adds the soft shadow it
-   sits on, rounded to match, and its pane's state pip (below). No
+   sits on, rounded to match, and its pane's state badge (below). No
    outlines. */
 
 @layer defaults;
@@ -128,7 +128,7 @@
    theme's (the dock's ink, float's glass) sets --st-live and --st-ok to the
    hues' inks, which follow its own color-scheme.
    A text-only tab's monochrome face takes it as its ink (layouts.css); a
-   full-color tile wears it as a pip on its lower right corner. */
+   full-color tile wears it as a badge on its lower right corner. */
 	:is(.tn-dk-c, .tn-face) {
 		&[data-st='working'] {
 			--st: var(--st-live, var(--live));
@@ -150,7 +150,7 @@
 		--st-live: var(--live-ink);
 		--st-ok: var(--ok-ink);
 	}
-	/* working: a face pulses, a tile's gloss sweeps across it (its pip
+	/* working: a face pulses, a tile's gloss sweeps across it (its badge
    breathing), on the beat of the title's shimmer (tabs.css tnTabShimmer:
    same period, starting together on the tab's focused leaf): the face is
    brightest as the sweep sets off into the title and faintest as it ends.
@@ -198,22 +198,27 @@
 			background-position: -30% 0;
 		}
 	}
-	/* the pip is state that changes in place (deck.rs tile): every tile
+	/* the badge is state that changes in place (deck.rs tile): every tile
    carries it, unseen, so one arriving grows in over .18s, one changing its
    meaning crosses colors and one clearing fades at half that, each from
-   wherever the last change left it */
+   wherever the last change left it. It is solid, rimmed in the page's color
+   to stand off any artwork, and scales with the tile down to the size its
+   shape still reads at */
+	.tn-dk-c {
+		--st-rim: var(--tn-bg-2, var(--bg-2));
+	}
 	.tn-dk-c::after {
 		content: '';
 		position: absolute;
-		right: -9%;
-		bottom: -9%;
-		width: 36%;
-		height: 36%;
+		right: -18%;
+		bottom: -18%;
+		width: max(7px, 46%);
+		height: max(7px, 46%);
 		z-index: 1;
 		border-radius: 50%;
 		pointer-events: none;
 		background: var(--st, transparent);
-		box-shadow: 0 0.5px 1.5px rgb(0 0 0 / 35%);
+		box-shadow: 0 0 0 1.5px var(--st-rim);
 		opacity: 0;
 		transform: scale(0.6);
 		transition:
@@ -232,15 +237,14 @@
 	.tn-dk-c[data-st='working']:not([data-still])::after {
 		animation: tnStLive 2.4s ease-in-out infinite;
 	}
+	/* it breathes toward its rim's color, never its opacity: the artwork under it would show through */
 	@keyframes tnStLive {
-		0% {
-			opacity: 0.55;
+		0%,
+		100% {
+			background-color: color-mix(in oklab, var(--st) 55%, var(--st-rim));
 		}
 		50% {
-			opacity: 1;
-		}
-		100% {
-			opacity: 0.55;
+			background-color: var(--st);
 		}
 	}
 	/* An inactive window rests working tab icons at full opacity and clears
@@ -254,48 +258,74 @@
 	/* the state's shape, not only its color (tab lists, the switcher), in the
    fleet's grammar (omp-fleet.css): waiting on you a diamond, a failure a
    triangle, a finish a check, a bell a ring, a running command the plain
-   dot; each also has its words (tooltip, rail's second line). The diamond
-   and the triangle are half the pip's size: they ask for a look, not a
-   shout. The check is larger than the dot, or its stroke would be a
-   hairline */
+   dot; each also has its words (tooltip, rail's second line). The check is
+   cut out of a disc in the rim's color, the largest badge: a finish is what
+   a glance down the list looks for */
 	.tn-dk-c {
 		&[data-st='waiting']::after {
-			right: 0;
-			bottom: 0;
-			width: 18%;
-			height: 18%;
+			right: -12%;
+			bottom: -12%;
+			width: max(5.5px, 36%);
+			height: max(5.5px, 36%);
 			border-radius: 1px;
 			transform: rotate(45deg);
 		}
+		/* clipping takes the rim's shadow with it: a larger triangle under this one is the rim */
 		&[data-st='failed']::after {
-			right: 0;
-			bottom: 0;
-			width: 0;
-			height: 0;
+			right: -26%;
+			bottom: -20%;
+			width: max(11px, 74%);
+			height: max(10px, 66%);
 			border-radius: 0;
-			background: none;
+			background: var(--st-rim);
 			box-shadow: none;
-			border-style: solid;
-			border-color: transparent transparent var(--st);
-			border-width: 0 2px 3.5px;
+			clip-path: polygon(50% 0, 100% 100%, 0 100%);
+		}
+		&:is([data-st='done'], [data-st='failed'])::before {
+			content: '';
+			position: absolute;
+			z-index: 2;
+			pointer-events: none;
+		}
+		&[data-st='failed']::before {
+			right: -13%;
+			bottom: -13%;
+			width: max(7px, 48%);
+			height: max(6px, 43%);
+			background: var(--st);
+			clip-path: polygon(50% 0, 100% 100%, 0 100%);
 		}
 		&[data-st='done']::after {
-			right: -14%;
-			bottom: -14%;
-			width: 52%;
-			height: 52%;
-			border-radius: 0;
-			box-shadow: none;
+			right: -22%;
+			bottom: -22%;
+			width: max(8px, 56%);
+			height: max(8px, 56%);
+		}
+		&[data-st='done']::before {
+			right: -10%;
+			bottom: -10%;
+			width: max(5px, 32%);
+			height: max(5px, 32%);
+			background: var(--st-rim);
 			clip-path: polygon(0 54%, 19% 35%, 37% 53%, 81% 9%, 100% 28%, 37% 91%);
 		}
 		&[data-st='bell']::after {
-			background: transparent;
+			background: var(--st-rim);
 			box-shadow:
-				inset 0 0 0 1.5px var(--st),
-				0 0.5px 1.5px rgb(0 0 0 / 25%);
+				inset 0 0 0 2px var(--st),
+				0 0 0 1.5px var(--st-rim);
+		}
+		/* a split's back tiles wear theirs at the top, where the tile and the badge in front of them
+	   don't cover it; the third of a row peeks out past both, and keeps its foot */
+		&.d1,
+		.tn-dk.col &.d2 {
+			&::after,
+			&:is([data-st='done'], [data-st='failed'])::before {
+				translate: 0 calc(var(--dk) * -0.6);
+			}
 		}
 	}
-	/* a text tab's monochrome face, and the tab card's, wears the same badge on
+	/* a text tab's monochrome face, and the tab card's, wears the same shapes on
    its corner, rimmed in the page's color so it reads against the glyph (a
    working face says it in its color alone). The badge is part of the face,
    so its monochrome() draws it in the face's color too: the face takes its

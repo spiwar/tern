@@ -3422,6 +3422,65 @@ exit
 		let _ = fs::remove_dir_all(&integration);
 	}
 
+	#[cfg(unix)]
+	#[test]
+	fn nu_reports_external_commands_without_the_caret() {
+		// `^git` runs the program git: the lenses and the pager hints know it
+		// by its name.
+		use std::os::unix::fs::PermissionsExt;
+		let Some(nu) = which("nu") else {
+			return;
+		};
+		let integration = scratch("nu-external");
+		install(&integration).expect("install");
+		let home = scratch("nu-external-home");
+		let git = home.join("bin/git");
+		fs::create_dir_all(home.join("bin")).expect("create bin");
+		fs::write(&git, "#!/bin/sh\necho \"PAGER=[${GIT_PAGER-unset}]\"\n").expect("write git");
+		fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("chmod");
+		let rc = format!(
+			"$env.config.show_banner = false\n$env.TERN_LENSES = '1'\n$env.PATH = ($env.PATH | \
+			 prepend '{}')\n",
+			home.join("bin").display()
+		);
+		for config in [".config/nushell", "Library/Application Support/nushell"] {
+			let config = home.join(config);
+			fs::create_dir_all(&config).expect("create");
+			fs::write(config.join("env.nu"), "").expect("write env.nu");
+			fs::write(config.join("config.nu"), &rc).expect("write config.nu");
+		}
+		let lines = [
+			"^git log",
+			"A=1 ^\"git\" show",
+			r#"A="β\" ^y" ^git log"#,
+			"^git '-C' '/some dir' 'log'",
+			"echo ^git",
+			"A=1 echo (^git log)",
+			"^git log | lines",
+			"$env.TERN_LENSES_OFF = 'git.log'",
+			"^git log",
+			"exit",
+		];
+		let output = run_prompted_at(&nu, &["-l"], &home, &home, &integration, &lines, "\x1b[?2004h");
+		for mark in [
+			"cmdline='^git log';cmdline_expanded='git log'",
+			r#"cmdline='A=1 ^"git" show';cmdline_expanded='A=1 "git" show'"#,
+			r#"cmdline='A="β\" ^y" ^git log';cmdline_expanded='A="β\" ^y" git log'"#,
+			"cmdline_url=echo%20%5Egit",
+			"cmdline_url=A%3D1%20echo%20%28%5Egit%20log%29",
+		] {
+			let mark = format!("\x1b]133;C;{mark}\x07");
+			assert!(output.contains(&mark), "nu did not report {mark:?}:\n{output:?}");
+		}
+		assert_eq!(
+			alias_pagers(&output),
+			["cat", "cat", "cat", "cat", "unset", "unset", "unset"],
+			"{output:?}"
+		);
+		let _ = fs::remove_dir_all(&home);
+		let _ = fs::remove_dir_all(&integration);
+	}
+
 	#[cfg(windows)]
 	#[test]
 	fn powershell_keeps_the_saved_title_until_the_resumed_program_sets_one() {

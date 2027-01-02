@@ -7,6 +7,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use stencil_harness::{Session, Viewport};
 use stencil_i18n::LanguagePref;
+use stencil_image::{Format, Limits, decode};
 use stencil_math::Vec2;
 use stencil_term::{Config, Inbox, Link, Screen, Terminal};
 use stencil_ui::{
@@ -50,7 +51,8 @@ impl Link for Sent {
 }
 
 struct Chat {
-	session: Session<Tern>,
+	/// Boxed: a test holding several chats would overflow its stack.
+	session: Box<Session<Tern>>,
 	dir:     tempfile::TempDir,
 }
 
@@ -169,7 +171,7 @@ impl Chat {
 	fn new() -> Self {
 		let dir = tempfile::tempdir().expect("shots");
 		let args = vec![String::from("--dir"), dir.path().to_string_lossy().into_owned()];
-		let mut session = Session::<Tern>::new(args).expect("a GPU and a boot");
+		let mut session = Box::new(Session::<Tern>::new(args).expect("a GPU and a boot"));
 		let viewport = Viewport { width: 390.0, height: 844.0, scale: 3.0 };
 		session
 			.open("chat-select", dir.path().to_path_buf(), viewport, false, "")
@@ -1701,6 +1703,67 @@ fn quote_ask_aside_and_find_bring_a_peeked_chat_out() {
 		let find = &chat.run("state").expect("state")["find"];
 		assert_eq!(find["query"] == "merge", item == "Find", "{item}: {find}");
 		assert_eq!(find["hits"].as_u64() > Some(0), item == "Find", "{item}: {find}");
+	}
+}
+
+/// Output in the old tmux grid must not show through the chat or the status
+/// strip, even when the terminal pane itself is translucent.
+#[test]
+fn tmux_native_layers_hide_the_host_cells_in_a_translucent_pane() {
+	let (mut chat, _) = Chat::in_tmux();
+	for cmd in ["appearance dark", "pane-glass 60"] {
+		chat.run(cmd);
+	}
+	let host = chat.focus();
+	let view = &mut chat
+		.session
+		.app()
+		.session
+		.pane_mut(host)
+		.and_then(|pane| pane.tmux.as_mut())
+		.expect("the tmux client")
+		.view;
+	view.status_rows = 1;
+	view.overlays[0].rows -= 1;
+
+	let pixels = |chat: &mut Chat, background: &str| {
+		let app = chat.session.app();
+		app.paste_into(host, "", Vec::new());
+		let pane = app.session.pane_mut(host).expect("the host pane");
+		let screen = pane.term.as_mut().expect("the host terminal").screen_mut();
+		let rows = screen.rows();
+		screen.feed(
+			format!("\x1b[?25l\x1b[H{background}\x1b[2K\x1b[{rows};1H\x1b[2K\x1b[0m").as_bytes(),
+		);
+		app.render();
+		chat.run("wait 100");
+		let shot = chat.run("shot tmux-cover").expect("shot info");
+		let png = std::fs::read(shot["png"].as_str().expect("PNG path")).expect("read shot");
+		decode(Format::Png, &png, Limits::NONE).expect("decode shot")
+	};
+	let red = "\x1b[48;2;255;0;0m";
+	let blank = pixels(&mut chat, "\x1b[49m");
+	let covered = pixels(&mut chat, red);
+	let ui = &mut chat.session.app().ui;
+	let points = [".tn-tmux-ov", ".tn-tmux-st"].map(|selector| {
+		let node = ui.query_all(selector).expect("selector")[0];
+		let rect = ui.rect_now(node).raw();
+		(((rect.right() - 15.0) * 3.0) as u32, ((rect.y + 6.0) * 3.0) as u32)
+	});
+	// A size mismatch hides the native layers and exposes the host cells.
+	chat
+		.session
+		.app()
+		.session
+		.pane_mut(host)
+		.and_then(|pane| pane.tmux.as_mut())
+		.expect("the tmux client")
+		.view
+		.cols += 1;
+	let uncovered = pixels(&mut chat, red);
+	for (x, y) in points {
+		assert_ne!(uncovered.pixel(x, y), blank.pixel(x, y), "the host draws at ({x}, {y})");
+		assert_eq!(covered.pixel(x, y), blank.pixel(x, y), "host output leaks at ({x}, {y})");
 	}
 }
 

@@ -302,6 +302,27 @@ tern.chrome.tab_item({
 })
 ```
 
+A toggle says which way it goes with a `title` function, asked each time the
+menu opens:
+
+```lua
+local pinned = {}
+
+tern.chrome.tab_item({
+	id = "pin",
+	title = function(info)
+		return if pinned[info.tab.id] then "Unpin tab" else "Pin tab"
+	end,
+	run = function(info, cx)
+		pinned[info.tab.id] = not pinned[info.tab.id]
+	end,
+})
+```
+
+`tern.chrome.session_item` does the same for a session's menu, with the
+session as `info.session`. See
+[Window API](../reference/api-window.md#ternchromesession_item).
+
 ## Files pane buttons
 
 `tern.files.button` adds a button to the Files pane's header, beside its own

@@ -1700,15 +1700,12 @@ fn browse_rows(p: &Picker, kind: Browse, dir: &Path, query: &str) -> Vec<Row> {
 			Some((parent, name)) => (format!("{parent}/"), name.to_owned()),
 			None => (String::new(), e.rel.clone()),
 		};
+		let icon = super::explorer::entry_icon(&label, e.dir, false).any();
 		let label = if e.dir { format!("{label}/") } else { label };
 		Row {
 			pick: Pick::Entry(e.clone()),
 			group: Cow::Borrowed(""),
-			icon: if e.dir {
-				Icon::Folder.any()
-			} else {
-				Icon::File.any()
-			},
+			icon,
 			dim,
 			label,
 			hits,

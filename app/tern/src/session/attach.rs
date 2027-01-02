@@ -4849,7 +4849,9 @@ fn install_taken_terminal(
 
 /// Sleeping pane `pane`'s (the daemon's id) terminal, from what its daemon
 /// showed of it: its frozen screen (a blank one of its size when that does
-/// not read), with its frozen surface and the chunks that came with it.
+/// not read), with its frozen surface and the chunks that came with it. This
+/// runs as the pane comes into sight, so the images it and chunks spliced in
+/// later name are read from the cache by its parser, not here.
 fn hibernated_terminal(
 	pane: u64,
 	meta: &HibernatedMeta,
@@ -4858,6 +4860,7 @@ fn hibernated_terminal(
 	surfaces: stencil_term::SurfaceEnv,
 	input: &super::WakeQueue,
 ) -> stencil_term::Terminal {
+	let config = stencil_term::Config { defer_blobs: true, ..config };
 	let mut screen = stencil_term::Screen::restore(&meta.tail_screen, config.clone())
 		.unwrap_or_else(|_| stencil_term::Screen::with_config(meta.cols, meta.rows, config));
 	screen.set_surface_env(surfaces);

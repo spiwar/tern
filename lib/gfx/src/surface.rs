@@ -8,7 +8,7 @@
 use std::num::NonZeroIsize;
 #[cfg(target_os = "linux")]
 use std::num::NonZeroU32;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
 use std::time::Duration;
 #[cfg(any(
 	target_os = "macos",
@@ -100,11 +100,12 @@ pub enum Acquired {
 	Skip(Presented),
 }
 
-/// How long a new configuration waits for the courier to finish presenting
-/// before it is left to a later frame: about a refresh, so a resize still
-/// draws its matching frame at once behind an ordinary present.
-#[cfg(any(windows, target_os = "linux"))]
-const PRESENT_GRACE: Duration = Duration::from_millis(16);
+/// How long a new configuration waits for a present under way (the
+/// courier's, or one on the OpenGL device's thread) before it is left to a
+/// later frame: about a refresh, so a resize still draws its matching frame
+/// at once behind an ordinary present.
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
+pub const PRESENT_GRACE: Duration = Duration::from_millis(16);
 
 /// The renderer's courier thread presenting into a surface
 /// ([`Renderer::present`](crate::Renderer::present), where it shows frames
@@ -433,8 +434,9 @@ impl Surface {
 	/// a fault of the device: for a caller that asks whether the device
 	/// presents to the surface while other threads use the device (an
 	/// [`crate::ErrorScope`] would collect their faults too). Behind a frame
-	/// the courier is slow to present, the next frame configures the surface
-	/// and raises its failure instead.
+	/// the courier is slow to present, or other work holding the Direct3D 11
+	/// context, a later frame configures the surface and raises its failure
+	/// instead.
 	///
 	/// # Errors
 	/// The backend's, when it cannot make the swapchain.

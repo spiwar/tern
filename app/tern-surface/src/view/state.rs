@@ -228,6 +228,7 @@ impl State {
 			&& self.look.markdown == env.markdown_composer
 			&& self.look.chat == env.chat
 			&& self.look.chat_width == env.chat_width
+			&& self.look.times == env.times
 			&& self.look.intro == env.intro
 			&& self.look.compact == env.compact
 			&& self.look.run_code == env.run_code

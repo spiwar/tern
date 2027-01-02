@@ -904,9 +904,9 @@ impl<B: Backend> Device<B> {
 		self.0.raw.finish_background();
 	}
 
-	/// Whether the device is gone: its driver removed or reset it (a hang
-	/// past the system's watchdog, a driver update or crash, the GPU going
-	/// away). Nothing draws on it any more.
+	/// Whether the device is known to be gone: its driver removed or reset it
+	/// (a hang past the system's watchdog, a driver update or crash, the GPU
+	/// going away). Nothing draws on it any more. Never waits for the driver.
 	#[must_use]
 	pub fn lost(&self) -> bool {
 		self.0.raw.lost()

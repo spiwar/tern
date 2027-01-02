@@ -1,8 +1,8 @@
 # Holding a prompt in an omp chat on an iPhone: the transcript shows no buttons at rest; a long
-# press beside its words lifts the prompt over the blurred chat, "Turn 1 of 1 · 09:45 PM" over it, and a glass menu
+# press beside its words lifts the prompt over the blurred chat, "Turn 1 of 1" over it, and a glass menu
 # under it holds the turn's actions omp lists for a long press (Copy message, Edit & resend "To
-# composer", Retry turn, Rewind to here…, Fork from here "New session") and Select text…. Then
-# Select text… swaps the menu for the prompt's text, selectable.
+# composer", Retry turn, Rewind to here…, Fork from here "New session"), Select text… and, in the
+# foot, the time it was sent. Then Select text… swaps the menu for the prompt's text, selectable.
 size 390 844 3
 phone
 home-indicator 34
@@ -14,6 +14,6 @@ wait 700
 touch up 1 357 325
 wait 400
 shot phone-chat-actions-hold
-click ".sf-hold-row:last-child"
+click ".sf-hold-row:last-of-type"
 wait 300
 shot phone-chat-actions-hold-select

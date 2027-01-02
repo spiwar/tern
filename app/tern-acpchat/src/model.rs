@@ -2,7 +2,7 @@
 //! updates (`transcript.rs`), never pre-rendered text. Views (`view/*`)
 //! derive TSP nodes from these.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, iter::Sum};
 
 use serde_json::Value;
 use stencil_acp::{acp, ext, news::Notes};
@@ -341,7 +341,7 @@ pub enum TurnStatus {
 }
 
 /// Token counts of one turn (`PromptResponse.usage`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tokens {
 	/// All tokens.
 	pub total:       u64,
@@ -353,6 +353,18 @@ pub struct Tokens {
 	pub cache_read:  u64,
 	/// Prompt tokens written to the cache (`cachedWriteTokens`).
 	pub cache_write: u64,
+}
+
+impl Sum for Tokens {
+	fn sum<I: Iterator<Item = Self>>(parts: I) -> Self {
+		parts.fold(Self::default(), |sum, part| Self {
+			total:       sum.total + part.total,
+			input:       sum.input + part.input,
+			output:      sum.output + part.output,
+			cache_read:  sum.cache_read + part.cache_read,
+			cache_write: sum.cache_write + part.cache_write,
+		})
+	}
 }
 
 /// A failed prompt request.
